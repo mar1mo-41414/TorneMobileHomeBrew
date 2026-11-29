@@ -78,15 +78,18 @@ class WebApiEpgService {
     // EPG database; the request asks for every segment of each
     // service, on the sides its version record carries (plan 24).
     // Both parsers walk the records by their flags-derived length;
-    // the satellite one additionally keeps only services that match
-    // a VIDEO channel of this unit.
-    final services = broadcastingType == 3
+    // the satellite one (BS / CS) additionally keeps only services
+    // that match a channel of this unit and are not data services.
+    final isSatellite = broadcastingType == 3 || broadcastingType == 4;
+    final services = isSatellite
         ? parseSatelliteEpgVersionServices(versionTable, channels)
         : parseEpgVersionServices(versionTable);
     if (services.isEmpty) {
-      if (broadcastingType == 3) {
-        return completeBsEpgGuide(
-          const EpgGuide(broadcastingType: 3, services: []), channels);
+      if (isSatellite) {
+        return completeSatelliteEpgGuide(
+          EpgGuide(broadcastingType: broadcastingType, services: const []),
+          channels,
+        );
       }
       throw NasneError.parse('webapi:EPGVersionInfoGet',
           cause: 'no service records in version table');
@@ -99,8 +102,8 @@ class WebApiEpgService {
     final plain = inflateEpgResponse(raw);
     final parsed = parseEpgGuide(plain, channels,
         broadcastingType: broadcastingType);
-    final fresh = broadcastingType == 3
-        ? completeBsEpgGuide(parsed, channels)
+    final fresh = isSatellite
+        ? completeSatelliteEpgGuide(parsed, channels)
         : parsed;
     _diag(
       DiagCategory.epg,

@@ -216,7 +216,9 @@ List<int> versionTableWithFlags(
     ]);
     final blocks =
         (flags & 0x8000 != 0 ? 1 : 0) + (flags & 0x4000 != 0 ? 1 : 0);
-    out.add(List.filled(68 * blocks, 0));
+    out.add(List.filled(
+        68 * blocks + (flags & 0x2000 != 0 ? epgVersionCsTrailerSize : 0),
+        0));
   }
   return out.toBytes();
 }
@@ -423,11 +425,30 @@ void main() {
     test('unknown flag bits stop the enumeration', () {
       final table = versionTableWithFlags(const [
         (0x1111, 0x2222, 0x3333, 0xc000),
-        (0x4444, 0x5555, 0x6666, 0xa000), // 0x2000 is not understood
+        (0x4444, 0x5555, 0x6666, 0x9000), // 0x1000 is not understood
         (0x7777, 0x8888, 0x9999, 0xc000),
       ]);
       expect(parseEpgVersionServices(table),
           const [EpgServiceRef(0x1111, 0x2222, 0x3333)]);
+    });
+
+    test('a CS-form record (flags 0xa000) enumerates at 80 bytes', () {
+      // The CS table form (plan 169): one version block plus the
+      // fixed 4-byte trailer; the walk steps over it at 80 bytes
+      // and the service behind it is still read. Both segment
+      // bitmaps are requested for the CS-form service.
+      final table = versionTableWithFlags(const [
+        (0x0006, 0x1234, 0x0101, 0xa000),
+        (0x0006, 0x1234, 0x0102, 0xc000),
+      ]);
+      expect(table.length, 12 + 80 + 144);
+      expect(parseEpgVersionServices(table), const [
+        EpgServiceRef(0x0006, 0x1234, 0x0101),
+        EpgServiceRef(0x0006, 0x1234, 0x0102),
+      ]);
+      final body = buildEpgGetBody(parseEpgVersionServices(table));
+      expect(body.length, 8 + 24 * 2);
+      expect(body.sublist(8 + 8, 8 + 24), List.filled(16, 0xff));
     });
 
     test('a basic-only record enumerates with hasExtended false', () {
