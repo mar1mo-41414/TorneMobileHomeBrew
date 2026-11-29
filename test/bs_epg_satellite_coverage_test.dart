@@ -33,7 +33,9 @@ List<int> packedTable(List<(int, int)> records, {int tsid = 0x4422}) {
     ]);
     final blocks =
         (flags & 0x8000 != 0 ? 1 : 0) + (flags & 0x4000 != 0 ? 1 : 0);
-    out.addAll(List.filled(68 * blocks, 0));
+    out.addAll(List.filled(
+        68 * blocks + (flags & 0x2000 != 0 ? epgVersionCsTrailerSize : 0),
+        0));
   }
   return out;
 }
@@ -72,12 +74,13 @@ void main() {
   });
 
   test('BS scanner stops at a record with unknown flag bits', () {
-    // Measured satellite tables carry only 0x0000 / 0x8000 /
-    // 0xc000 flags. A record whose length cannot be derived ends
-    // the walk rather than misaligning it (plan 136).
+    // Measured BS tables carry only 0x0000 / 0x8000 / 0xc000
+    // flags (0xa000 is the CS form, plan 169). A record whose
+    // length cannot be derived ends the walk rather than
+    // misaligning it (plan 136).
     final table = packedTable(const [
       (193, 0xc000),
-      (244, 0xa000), // 0x2000 is not understood
+      (244, 0x9000), // 0x1000 is not understood
       (191, 0xc000),
     ]);
     expect(
@@ -122,7 +125,7 @@ void main() {
     final original = EpgGuide(broadcastingType: 3, services: [
       EpgServiceGuide(channel: channels.first, events: const []),
     ]);
-    final completed = completeBsEpgGuide(original, channels);
+    final completed = completeSatelliteEpgGuide(original, channels);
     expect(completed.services.map((s) => s.channel.serviceId),
         [191, 192, 193, 244]);
     expect(completed.eventCount, 0);
@@ -130,9 +133,10 @@ void main() {
     expect(completed.services[3].events, isEmpty);
   });
 
-  test('terrestrial guide is unchanged by the BS coverage helper', () {
+  test('terrestrial guide is unchanged by the satellite coverage helper', () {
     final original = EpgGuide(broadcastingType: 2, services: const []);
-    expect(identical(completeBsEpgGuide(original, [bs(193)]), original), isTrue);
+    expect(identical(completeSatelliteEpgGuide(original, [bs(193)]), original),
+        isTrue);
   });
 
   test('BS scanner ignores bogus triples and non-video channels', () {
@@ -144,6 +148,28 @@ void main() {
         table, [bs(193, serviceType: 192), bs(244)]);
     expect(result, const [
       EpgServiceRef(4, 0x4422, 244, hasExtended: false),
+    ]);
+  });
+
+  test('satellite scanner requests every non-data service in the table',
+      () {
+    // The measured CS request set (plan 169): the services of
+    // the table that are not data services (serviceType 192),
+    // including promotion services (serviceType 165) that a
+    // video-only rule would drop.
+    final table = packedTable(const [
+      (193, 0xc000),
+      (244, 0xc000),
+      (700, 0xc000),
+    ]);
+    final result = parseSatelliteEpgVersionServices(table, [
+      bs(193),
+      bs(244, serviceType: 165),
+      bs(700, serviceType: 192),
+    ]);
+    expect(result, const [
+      EpgServiceRef(4, 0x4422, 193),
+      EpgServiceRef(4, 0x4422, 244),
     ]);
   });
 }

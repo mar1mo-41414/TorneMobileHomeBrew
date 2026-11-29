@@ -1,5 +1,6 @@
 /// Programme guide screen (plan 21): the channel x time grid for
-/// terrestrial broadcasts, in the official torne layout style —
+/// one broadcasting band (terrestrial / BS / CS) at a time, in the
+/// official torne layout style —
 /// channels as columns, time flowing downwards, one day at a time.
 /// Data comes from MetadataService.getProgrammeGuide (the EPGGet
 /// dataset behind the MetadataService boundary, plan 12.8); the
@@ -21,6 +22,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
 import 'epg_genre.dart';
 import 'epg_reserved.dart';
@@ -399,14 +401,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
               tooltip: '更新',
               onPressed: () {
                 ref.invalidate(schedulesProvider(reg));
-                if (_selectedBand == terrestrialBroadcastingType) {
-                  ref.invalidate(epgGuideProvider(reg));
-                  ref.invalidate(channelLogosProvider(reg));
-                } else {
-                  ref.invalidate(bsChannelsProvider(reg));
-                  ref.invalidate(bsEpgGuideProvider(reg));
-                  ref.invalidate(bsChannelLogosProvider(reg));
-                }
+                _invalidateBandProviders(reg, _selectedBand);
               },
             ),
         ],
@@ -423,16 +418,47 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     );
   }
 
+  /// Refresh-invalidation for one guide band: the band's channel,
+  /// guide and logo providers. The reservation list is shared by
+  /// all bands and invalidated separately by the callers.
+  void _invalidateBandProviders(RegisteredNasne reg, int band) {
+    switch (band) {
+      case bsBroadcastingType:
+        ref.invalidate(bsChannelsProvider(reg));
+        ref.invalidate(bsEpgGuideProvider(reg));
+        ref.invalidate(bsChannelLogosProvider(reg));
+      case csBroadcastingType:
+        ref.invalidate(csChannelsProvider(reg));
+        ref.invalidate(csEpgGuideProvider(reg));
+        ref.invalidate(csChannelLogosProvider(reg));
+      default:
+        ref.invalidate(epgGuideProvider(reg));
+        ref.invalidate(channelLogosProvider(reg));
+    }
+  }
+
   Widget _buildBandGuide(RegisteredNasne reg) {
-    final isBs = _selectedBand == bsBroadcastingType;
-    final guideAsync = isBs
-        ? ref.watch(bsEpgGuideProvider(reg))
-        : ref.watch(epgGuideProvider(reg));
-    final logos = isBs
-        ? (ref.watch(bsChannelLogosProvider(reg)).value ??
-              const <int, List<int>>{})
-        : (ref.watch(channelLogosProvider(reg)).value ??
-              const <int, List<int>>{});
+    final band = _selectedBand;
+    final guideAsync = switch (band) {
+      bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
+      csBroadcastingType => ref.watch(csEpgGuideProvider(reg)),
+      _ => ref.watch(epgGuideProvider(reg)),
+    };
+    final logos =
+        switch (band) {
+          bsBroadcastingType => ref.watch(bsChannelLogosProvider(reg)).value,
+          csBroadcastingType => ref.watch(csChannelLogosProvider(reg)).value,
+          _ => ref.watch(channelLogosProvider(reg)).value,
+        } ??
+        const <int, List<int>>{};
+    // The CS segment is offered only when this unit returns CS
+    // channels (plan 169); the terrestrial and BS segments are
+    // always shown, as before. A band that is already selected
+    // keeps its segment even while its channel list is reloading.
+    final csChannels = ref.watch(csChannelsProvider(reg)).value;
+    final showCs =
+        (csChannels != null && csChannels.isNotEmpty) ||
+        band == csBroadcastingType;
     // Reserved marking (plan 120): the same reservation list the
     // schedules tab shows, shared through schedulesProvider, so a
     // reservation created or deleted anywhere — including from
@@ -448,12 +474,20 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: SegmentedButton<int>(
-            segments: const [
-              ButtonSegment<int>(
+            segments: [
+              const ButtonSegment<int>(
                 value: terrestrialBroadcastingType,
                 label: Text('地デジ'),
               ),
-              ButtonSegment<int>(value: bsBroadcastingType, label: Text('BS')),
+              const ButtonSegment<int>(
+                value: bsBroadcastingType,
+                label: Text('BS'),
+              ),
+              if (showCs)
+                const ButtonSegment<int>(
+                  value: csBroadcastingType,
+                  label: Text('CS'),
+                ),
             ],
             selected: {_selectedBand},
             onSelectionChanged: (selection) => setState(() {
@@ -469,12 +503,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
               message: userMessageForError(e),
               onRetry: () {
                 ref.invalidate(schedulesProvider(reg));
-                if (isBs) {
-                  ref.invalidate(bsChannelsProvider(reg));
-                  ref.invalidate(bsEpgGuideProvider(reg));
-                } else {
-                  ref.invalidate(epgGuideProvider(reg));
-                }
+                _invalidateBandProviders(reg, band);
               },
             ),
             data: (guide) => _GuideView(

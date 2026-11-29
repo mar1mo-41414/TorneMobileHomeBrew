@@ -116,11 +116,13 @@ List<_Section> _findSections(Uint8List plain, List<Channel> channels) {
         final tableId = plain[s];
         // ARIB STD-B10: 0x60..0x6f is EIT schedule *other TS*.
         // Preserve the original terrestrial EIT selection; accept the
-        // other-TS forms for the BS guide (not terrestrial).
+        // other-TS forms for the satellite guides (BS and CS — on
+        // the measured CS capture they carry about 42% of the
+        // events, plan 169), but not for terrestrial.
         final isEit = tableId == 0x4e ||
             tableId == 0x4f ||
             (tableId >= 0x50 && tableId <= 0x5f) ||
-            (ch.broadcastingType == 3 &&
+            ((ch.broadcastingType == 3 || ch.broadcastingType == 4) &&
                 tableId >= 0x60 && tableId <= 0x6f);
         if (!isEit) continue;
         if (_u16be(plain, s + 3) != ch.serviceId) continue;
@@ -140,8 +142,9 @@ List<_Section> _findSections(Uint8List plain, List<Channel> channels) {
   return out;
 }
 
-/// ARIB BS schedule can provide a title in the extended-event "番組名"
-/// item even when there is no short_event_descriptor (0x4d).
+/// ARIB satellite (BS / CS) schedules can provide a title in the
+/// extended-event "番組名" item even when there is no
+/// short_event_descriptor (0x4d).
 /// Keep the event metadata and only fill an otherwise missing title.
 EpgEvent bsTitleFromExtended(EpgEvent event) {
   if ((event.title ?? '').trim().isNotEmpty) {
@@ -196,7 +199,7 @@ EpgGuide parseEpgGuide(
     final merged = byService[ch.serviceId];
     if (merged == null || merged.isEmpty) continue;
     final events = merged.values
-        .map((event) => broadcastingType == 3
+        .map((event) => broadcastingType == 3 || broadcastingType == 4
             ? bsTitleFromExtended(event)
             : event)
         .toList()
@@ -470,7 +473,9 @@ Map<int, Uint8List> parseChannelLogos(List<int> rawResponse) {
 /// unit-side EPG database, plus which sides (basic / extended) the
 /// table carries a version block for. A service only ever appears
 /// here when it has at least one block; the sides decide which
-/// segment bitmaps an `EPGGet` request sets for it.
+/// segment bitmaps an `EPGGet` request sets for it. A CS-form
+/// record carries a single block yet marks both sides, because
+/// the verified bulk request sets both bitmaps for it (plan 169).
 class EpgServiceRef {
   const EpgServiceRef(
     this.networkId,
@@ -528,7 +533,9 @@ const int epgVersionRecordHeaderSize = 8;
 /// carries one block per flags bit set: 0x8000 for the basic side,
 /// 0x4000 for the extended side. A record is therefore 144 bytes
 /// with both blocks, 76 with one, and 8 (header only) with none;
-/// a block-less record names a service with no EPG.
+/// a block-less record names a service with no EPG. A CS-form
+/// record (see [epgVersionCsFlag]) is 80 bytes: one block plus a
+/// fixed 4-byte trailer.
 const int epgVersionBlockSize = 68;
 
 /// Flags bit marking the basic-side version block of a record.
@@ -536,6 +543,21 @@ const int epgVersionBasicFlag = 0x8000;
 
 /// Flags bit marking the extended-side version block of a record.
 const int epgVersionExtendedFlag = 0x4000;
+
+/// Flags bit marking the CS form of a record (plan 169). Every
+/// record of a CS (broadcastingType 4) table carries flags 0xA000
+/// — the basic-side block plus this bit — on all three measured
+/// Sony units, and the record is 80 bytes: the block followed by
+/// a fixed 4-byte trailer. The word at +8 of such a record is not
+/// a marker the walk can key on (the one data-service record
+/// carries 0x02000000 there where the others carry 0x08000000),
+/// so the length follows from the flags alone, like every other
+/// form.
+const int epgVersionCsFlag = 0x2000;
+
+/// Size of the fixed trailer a CS-form record carries after its
+/// version block.
+const int epgVersionCsTrailerSize = 4;
 
 /// Size of a version-table record with both version blocks.
 const int epgVersionTableRecordSize =
@@ -553,6 +575,16 @@ class _VersionRecord {
 
   bool get hasBasic => flags & epgVersionBasicFlag != 0;
   bool get hasExtended => flags & epgVersionExtendedFlag != 0;
+
+  /// Whether the record is in the CS form (see [epgVersionCsFlag]).
+  bool get isCsForm => flags & epgVersionCsFlag != 0;
+
+  /// Whether an EPGGet request sets the extended-side bitmap for
+  /// this record. A CS-form record carries a single version block,
+  /// but the bulk request verified against real CS units sets both
+  /// bitmaps for it (plan 169), so its extended side is requested
+  /// as well.
+  bool get requestsExtended => hasExtended || isCsForm;
 }
 
 /// Walks the records of a version table in table order.
@@ -572,11 +604,18 @@ Iterable<_VersionRecord> _walkEpgVersionRecords(List<int> versionTable) sync* {
   while (offset + epgVersionRecordHeaderSize <= versionTable.length &&
       (count == 0 || read < count)) {
     final flags = _u16be(versionTable, offset + 6);
-    if (flags & ~(epgVersionBasicFlag | epgVersionExtendedFlag) != 0) break;
+    if (flags &
+            ~(epgVersionBasicFlag |
+                epgVersionExtendedFlag |
+                epgVersionCsFlag) !=
+        0) {
+      break;
+    }
     final length = epgVersionRecordHeaderSize +
         epgVersionBlockSize *
             ((flags & epgVersionBasicFlag != 0 ? 1 : 0) +
-                (flags & epgVersionExtendedFlag != 0 ? 1 : 0));
+                (flags & epgVersionExtendedFlag != 0 ? 1 : 0)) +
+        (flags & epgVersionCsFlag != 0 ? epgVersionCsTrailerSize : 0);
     if (offset + length > versionTable.length) break;
     yield _VersionRecord(
       _u16be(versionTable, offset),
@@ -603,25 +642,33 @@ List<EpgServiceRef> parseEpgVersionServices(List<int> versionTable) {
           record.transportStreamId,
           record.serviceId,
           hasBasic: record.hasBasic,
-          hasExtended: record.hasExtended,
+          hasExtended: record.requestsExtended,
         ),
   ];
 }
 
-/// BS EPG version-table enumeration for satellite services.
+/// Satellite (BS / CS) EPG version-table enumeration.
 ///
 /// Satellite tables use the same record format as terrestrial
-/// ones — the measured Sony satellite tables (6,672 bytes, 59
-/// records) contain 76-byte and 8-byte records alongside the
-/// 144-byte ones — so the records are walked the same way. Only
-/// records whose complete service triple matches an actual VIDEO
-/// channel on this nasne are kept: a satellite table also lists
-/// data and radio services that carry no programme guide.
+/// ones — the measured Sony BS tables (6,672 bytes, 59 records)
+/// contain 76-byte and 8-byte records alongside the 144-byte
+/// ones, and CS tables are uniformly 80-byte CS-form records —
+/// so the records are walked the same way. Only records whose
+/// complete service triple matches an actual channel of this
+/// unit are kept, and data services (serviceType 192) are left
+/// out: they carry no programme guide. Every other service in
+/// the table is requested, including ones that are not video
+/// services: on CS the promotion services (serviceType 165)
+/// belong to the measured request set (plan 169). On the
+/// measured BS units the rule changes nothing, because the only
+/// non-video services their tables carry are the data services
+/// (the serviceType 161 temporary services are not in the table
+/// at all).
 List<EpgServiceRef> parseSatelliteEpgVersionServices(
     List<int> versionTable, List<Channel> channels) {
   final known = <(int, int, int)>{
     for (final ch in channels)
-      if (ch.serviceType == 1)
+      if (ch.serviceType != 192)
         (ch.networkId, ch.transportStreamId, ch.serviceId),
   };
   final seen = <(int, int, int)>{};
@@ -635,19 +682,22 @@ List<EpgServiceRef> parseSatelliteEpgVersionServices(
         key.$2,
         key.$3,
         hasBasic: record.hasBasic,
-        hasExtended: record.hasExtended,
+        hasExtended: record.requestsExtended,
       ));
     }
   }
   return out;
 }
 
-/// BS channel columns include channels without an EIT section. The original
-/// parser only lists services with an event; that hides channels entirely
-/// and makes 'missing EPG' indistinguishable from 'missing channel'.
-/// Only applies to BS; terrestrial behaviour and data are not changed.
-EpgGuide completeBsEpgGuide(EpgGuide parsed, List<Channel> channels) {
-  if (parsed.broadcastingType != 3) return parsed;
+/// Satellite channel columns include channels without an EIT section. The
+/// original parser only lists services with an event; that hides channels
+/// entirely and makes 'missing EPG' indistinguishable from 'missing channel'.
+/// Only applies to the satellite guides (BS / CS); terrestrial behaviour
+/// and data are not changed.
+EpgGuide completeSatelliteEpgGuide(EpgGuide parsed, List<Channel> channels) {
+  if (parsed.broadcastingType != 3 && parsed.broadcastingType != 4) {
+    return parsed;
+  }
   final existing = <(int, int, int), EpgServiceGuide>{
     for (final service in parsed.services)
       (

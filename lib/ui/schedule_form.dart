@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
@@ -194,10 +195,34 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   // Create / time-change form
   // -------------------------------------------------------------------------
 
+  /// The channel list of the band being edited.
+  AsyncValue<List<Channel>> _bandChannels() => switch (_selectedBand) {
+    bsBroadcastingType => ref.watch(bsChannelsProvider(widget.reg)),
+    csBroadcastingType => ref.watch(csChannelsProvider(widget.reg)),
+    _ => ref.watch(channelsProvider(widget.reg)),
+  };
+
+  void _invalidateBandChannels() {
+    switch (_selectedBand) {
+      case bsBroadcastingType:
+        ref.invalidate(bsChannelsProvider(widget.reg));
+      case csBroadcastingType:
+        ref.invalidate(csChannelsProvider(widget.reg));
+      default:
+        ref.invalidate(channelsProvider(widget.reg));
+    }
+  }
+
   Widget _buildCreateForm(BuildContext context) {
-    final channels = _selectedBand == bsBroadcastingType
-        ? ref.watch(bsChannelsProvider(widget.reg))
-        : ref.watch(channelsProvider(widget.reg));
+    final channels = _bandChannels();
+    // The CS band is offered only when this unit returns CS
+    // channels (plan 169), like the programme guide; a form that
+    // already targets CS (an EPG prefill, a time change) keeps
+    // its segment regardless.
+    final csChannels = ref.watch(csChannelsProvider(widget.reg)).value;
+    final showCs =
+        (csChannels != null && csChannels.isNotEmpty) ||
+        _selectedBand == csBroadcastingType;
     final hddDetails = ref.watch(hddDetailsProvider(widget.reg)).value;
     final externalAvailable =
         hddDetails != null &&
@@ -237,12 +262,20 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
             child: Text('時刻の変更は、元の予約を削除して新しい予約を作成することで行います。'),
           ),
         SegmentedButton<int>(
-          segments: const [
-            ButtonSegment<int>(
+          segments: [
+            const ButtonSegment<int>(
               value: terrestrialBroadcastingType,
               label: Text('地デジ'),
             ),
-            ButtonSegment<int>(value: bsBroadcastingType, label: Text('BS')),
+            const ButtonSegment<int>(
+              value: bsBroadcastingType,
+              label: Text('BS'),
+            ),
+            if (showCs)
+              const ButtonSegment<int>(
+                value: csBroadcastingType,
+                label: Text('CS'),
+              ),
           ],
           selected: {_selectedBand},
           onSelectionChanged: (values) => setState(() {
@@ -254,48 +287,37 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
           }),
         ),
         const SizedBox(height: 12),
-        asyncSection(
-          channels,
-          (list) {
-            final choices = [
-              for (final c in list)
-                if (c.broadcastingType == _selectedBand && c.serviceType == 1)
-                  c,
-            ];
-            if (choices.isEmpty) {
-              return const Text('選択できるテレビ局がありません');
-            }
-            final value = initialScheduleChannelKey(
-              choices,
-              _selectedBand,
-              _selectedChannelKey,
-              prefill: widget.prefill?.channel,
-              original: widget.original?.channel,
-              defaultToFirst: widget.prefill == null && widget.original == null,
-            );
-            return DropdownButtonFormField<String>(
-              key: ValueKey('schedule-channel-$_selectedBand-$value'),
-              initialValue: value,
-              hint: const Text('チャンネルを選択'),
-              decoration: const InputDecoration(labelText: 'チャンネル'),
-              items: [
-                for (final c in choices)
-                  DropdownMenuItem(
-                    value: scheduleChannelKey(c),
-                    child: Text(c.serviceName),
-                  ),
-              ],
-              onChanged: (v) => setState(() => _selectedChannelKey = v),
-            );
-          },
-          onRetry: () {
-            if (_selectedBand == bsBroadcastingType) {
-              ref.invalidate(bsChannelsProvider(widget.reg));
-            } else {
-              ref.invalidate(channelsProvider(widget.reg));
-            }
-          },
-        ),
+        asyncSection(channels, (list) {
+          final choices = [
+            for (final c in list)
+              if (c.broadcastingType == _selectedBand && c.serviceType == 1) c,
+          ];
+          if (choices.isEmpty) {
+            return const Text('選択できるテレビ局がありません');
+          }
+          final value = initialScheduleChannelKey(
+            choices,
+            _selectedBand,
+            _selectedChannelKey,
+            prefill: widget.prefill?.channel,
+            original: widget.original?.channel,
+            defaultToFirst: widget.prefill == null && widget.original == null,
+          );
+          return DropdownButtonFormField<String>(
+            key: ValueKey('schedule-channel-$_selectedBand-$value'),
+            initialValue: value,
+            hint: const Text('チャンネルを選択'),
+            decoration: const InputDecoration(labelText: 'チャンネル'),
+            items: [
+              for (final c in choices)
+                DropdownMenuItem(
+                  value: scheduleChannelKey(c),
+                  child: Text(c.serviceName),
+                ),
+            ],
+            onChanged: (v) => setState(() => _selectedChannelKey = v),
+          );
+        }, onRetry: _invalidateBandChannels),
         const SizedBox(height: 16),
         Row(
           children: [
