@@ -5,10 +5,14 @@
 /// tablets and wider layouts.
 library;
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/providers.dart';
 import '../app/state.dart';
+import '../app/variant.dart';
 import 'epg_screen.dart';
 import 'home_screen.dart';
 import 'live_screen.dart';
@@ -30,16 +34,12 @@ const double railBreakpoint = 720;
 /// is unaffected.
 const double wideLayoutMinTopInset = 24;
 
-class AppShell extends ConsumerWidget {
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key});
 
   static const _destinations = [
     (icon: Icons.home_outlined, selectedIcon: Icons.home, label: 'ホーム'),
-    (
-      icon: Icons.live_tv_outlined,
-      selectedIcon: Icons.live_tv,
-      label: 'TV視聴',
-    ),
+    (icon: Icons.live_tv_outlined, selectedIcon: Icons.live_tv, label: 'TV視聴'),
     (
       icon: Icons.event_note_outlined,
       selectedIcon: Icons.event_note,
@@ -59,7 +59,49 @@ class AppShell extends ConsumerWidget {
   ];
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell> {
+  static const _destinations = AppShell._destinations;
+
+  /// The Nasuka Easter egg (plan 166): reselecting the Home
+  /// tab this many times within the window summons (or
+  /// dismisses) the Home assistant.
+  static const int _assistantTapThreshold = 5;
+  static const Duration _assistantTapWindow = Duration(milliseconds: 2500);
+
+  int _homeTapCount = 0;
+  Timer? _homeTapResetTimer;
+
+  @override
+  void dispose() {
+    _homeTapResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _recordHomeReselectTap() {
+    _homeTapResetTimer?.cancel();
+    _homeTapCount++;
+    if (_homeTapCount >= _assistantTapThreshold) {
+      _homeTapCount = 0;
+      _homeTapResetTimer = null;
+      final isTv = ref.read(appVariantProvider).isTv;
+      unawaited(
+        ref
+            .read(homeAssistantProvider.notifier)
+            .toggleFromEasterEgg(autoDismissDialog: isTv),
+      );
+      return;
+    }
+    _homeTapResetTimer = Timer(_assistantTapWindow, () {
+      _homeTapCount = 0;
+      _homeTapResetTimer = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final tab = ref.watch(tabIndexProvider);
     final screens = const [
       HomeScreen(),
@@ -69,7 +111,15 @@ class AppShell extends ConsumerWidget {
       EpgScreen(),
       SettingsScreen(),
     ];
-    void select(int index) => ref.read(tabIndexProvider.notifier).select(index);
+    void select(int index) {
+      // A tap on the already-selected Home destination is a
+      // reselection: it counts toward the Easter egg instead
+      // of being a plain (no-op) tab switch.
+      if (index == AppTabs.home && tab == AppTabs.home) {
+        _recordHomeReselectTap();
+      }
+      ref.read(tabIndexProvider.notifier).select(index);
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {

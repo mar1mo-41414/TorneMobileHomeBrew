@@ -5,12 +5,14 @@
 /// discovered path) is an override here, never a UI change.
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
+import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
 import 'credential_downloads.dart';
@@ -563,3 +565,197 @@ final deviceServicesProvider = Provider.family<DeviceServices, RegisteredNasne>(
     bufferSecondsSource: () => ref.read(playbackBufferProvider),
   ),
 );
+
+// ---------------------------------------------------------------------------
+// Nasuka, the Home assistant Easter egg (plan 166). Ported from
+// nullpon19's fork; the settings screen credits the source.
+// ---------------------------------------------------------------------------
+
+/// Lifecycle stage of the hidden Home assistant ("ナスカ").
+enum HomeAssistantStage { hidden, entering, idle, dismissingAuto, exiting }
+
+/// State of the Home assistant Easter egg.
+class HomeAssistantState {
+  const HomeAssistantState({
+    required this.enabled,
+    required this.everActivated,
+    required this.stage,
+    required this.triggerSeq,
+  });
+
+  /// Whether the assistant is currently summoned (persisted).
+  final bool enabled;
+
+  /// Whether the assistant has ever been summoned on this
+  /// install. The speech-suffix setting in the settings screen
+  /// is gated on this: the setting stays hidden until the
+  /// Easter egg has been found (plan 166).
+  final bool everActivated;
+
+  final HomeAssistantStage stage;
+  final int triggerSeq;
+
+  HomeAssistantState copyWith({
+    bool? enabled,
+    bool? everActivated,
+    HomeAssistantStage? stage,
+    int? triggerSeq,
+  }) => HomeAssistantState(
+    enabled: enabled ?? this.enabled,
+    everActivated: everActivated ?? this.everActivated,
+    stage: stage ?? this.stage,
+    triggerSeq: triggerSeq ?? this.triggerSeq,
+  );
+}
+
+/// Persisted toggle & animation stage for the Home assistant
+/// ("ナスカ"). Unlocked and dismissed via 5 rapid Home-tab
+/// reselections, or via the non-TV Office balloon
+/// ("お前を消す方法").
+class HomeAssistantNotifier extends Notifier<HomeAssistantState> {
+  static const storageKey = 'easter_egg_assistant_enabled';
+  static const seenKey = 'easter_egg_assistant_seen';
+  bool _dirty = false;
+
+  @override
+  HomeAssistantState build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final rawEnabled = await store.read(storageKey);
+      final rawSeen = await store.read(seenKey);
+      if (!ref.mounted || _dirty) return;
+      final enabled = rawEnabled == 'true';
+      final seen = enabled || rawSeen == 'true';
+      if (enabled && state.stage == HomeAssistantStage.hidden) {
+        state = HomeAssistantState(
+          enabled: true,
+          everActivated: true,
+          stage: HomeAssistantStage.entering,
+          triggerSeq: state.triggerSeq + 1,
+        );
+      } else if (seen && !state.everActivated) {
+        state = state.copyWith(everActivated: true);
+      }
+    });
+    return const HomeAssistantState(
+      enabled: false,
+      everActivated: false,
+      stage: HomeAssistantStage.hidden,
+      triggerSeq: 0,
+    );
+  }
+
+  Future<void> toggleFromEasterEgg({bool autoDismissDialog = false}) async {
+    switch (state.stage) {
+      case HomeAssistantStage.hidden:
+        await activate();
+      case HomeAssistantStage.entering:
+      case HomeAssistantStage.idle:
+        if (autoDismissDialog) {
+          startAutoDismiss();
+        } else {
+          startDismiss();
+        }
+      case HomeAssistantStage.dismissingAuto:
+      case HomeAssistantStage.exiting:
+        return;
+    }
+  }
+
+  Future<void> activate() async {
+    _dirty = true;
+    state = HomeAssistantState(
+      enabled: true,
+      everActivated: true,
+      stage: HomeAssistantStage.entering,
+      triggerSeq: state.triggerSeq + 1,
+    );
+    await ref.read(keyValueStoreProvider).write(storageKey, 'true');
+    await ref.read(keyValueStoreProvider).write(seenKey, 'true');
+  }
+
+  void markEntered() {
+    if (state.stage == HomeAssistantStage.entering) {
+      state = state.copyWith(stage: HomeAssistantStage.idle);
+    }
+  }
+
+  void startAutoDismiss() {
+    if (state.stage == HomeAssistantStage.hidden ||
+        state.stage == HomeAssistantStage.dismissingAuto ||
+        state.stage == HomeAssistantStage.exiting) {
+      return;
+    }
+    _dirty = true;
+    state = HomeAssistantState(
+      enabled: false,
+      everActivated: state.everActivated,
+      stage: HomeAssistantStage.dismissingAuto,
+      triggerSeq: state.triggerSeq + 1,
+    );
+    unawaited(ref.read(keyValueStoreProvider).write(storageKey, 'false'));
+  }
+
+  void startDismiss() {
+    if (state.stage == HomeAssistantStage.hidden ||
+        state.stage == HomeAssistantStage.exiting) {
+      return;
+    }
+    _dirty = true;
+    state = HomeAssistantState(
+      enabled: false,
+      everActivated: state.everActivated,
+      stage: HomeAssistantStage.exiting,
+      triggerSeq: state.triggerSeq + 1,
+    );
+    unawaited(ref.read(keyValueStoreProvider).write(storageKey, 'false'));
+  }
+
+  void markExited() {
+    if (state.stage == HomeAssistantStage.exiting) {
+      state = state.copyWith(enabled: false, stage: HomeAssistantStage.hidden);
+    }
+  }
+}
+
+final homeAssistantProvider =
+    NotifierProvider<HomeAssistantNotifier, HomeAssistantState>(
+      HomeAssistantNotifier.new,
+    );
+
+/// Nasuka's speech suffix (plan 166): the ending substituted
+/// into every line the assistant speaks. Free text, persisted;
+/// an empty entry falls back to the default ending (see
+/// nasuka_speech_policy.dart). The overlay reads the value as
+/// each line is built, so a change applies to the next line.
+class NasukaSpeechSuffixNotifier extends Notifier<String> {
+  static const storageKey = 'nasuka_speech_suffix';
+  bool _dirty = false;
+
+  @override
+  String build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(storageKey);
+      // A set() that landed before this restore must not be
+      // overwritten by the value it replaced.
+      if (!ref.mounted || _dirty) return;
+      state = parseNasukaSpeechSuffix(raw);
+    });
+    return nasukaDefaultSpeechSuffix;
+  }
+
+  Future<void> set(String suffix) async {
+    _dirty = true;
+    final normalized = normalizeNasukaSpeechSuffix(suffix);
+    state = normalized;
+    await ref.read(keyValueStoreProvider).write(storageKey, normalized);
+  }
+}
+
+final nasukaSpeechSuffixProvider =
+    NotifierProvider<NasukaSpeechSuffixNotifier, String>(
+      NasukaSpeechSuffixNotifier.new,
+    );

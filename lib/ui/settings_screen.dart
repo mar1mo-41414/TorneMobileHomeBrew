@@ -21,7 +21,9 @@ import '../core/core.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'error_messages.dart';
+import 'feature_credits.dart';
 import 'format.dart';
+import 'nasuka_speech_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -357,6 +359,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               onTap: _exportingLogs ? null : _exportDebugLogs,
             ),
           const Divider(),
+          const AppInfoSection(),
           TvFocusAnchor(
             child: Padding(
               padding: EdgeInsets.all(16),
@@ -731,6 +734,103 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The app-information section at the foot of the settings
+/// screen, next to the version label (plan 166): the list of
+/// features adopted from outside implementations, and —
+/// once the Nasuka Easter egg has been found — the speech
+/// suffix setting. The suffix tile is part of the egg: it
+/// does not exist for a viewer who has never summoned the
+/// assistant.
+class AppInfoSection extends ConsumerWidget {
+  const AppInfoSection({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final assistant = ref.watch(homeAssistantProvider);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text('アプリ情報', style: Theme.of(context).textTheme.titleMedium),
+        ),
+        ListTile(
+          title: const Text('取り込み元の機能'),
+          subtitle: const Text('外部の実装から取り込んだ機能の一覧です'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => const FeatureCreditsScreen(),
+            ),
+          ),
+        ),
+        if (assistant.everActivated) const NasukaSuffixSetting(),
+      ],
+    );
+  }
+}
+
+/// Nasuka's speech suffix setting (plan 166): the ending
+/// substituted into every line the Home assistant speaks.
+/// Shown only after the assistant has been summoned at least
+/// once (see AppInfoSection). The tile shows the ending in
+/// force; tapping opens the editor.
+class NasukaSuffixSetting extends ConsumerWidget {
+  const NasukaSuffixSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final suffix = ref.watch(nasukaSpeechSuffixProvider);
+    return ListTile(
+      title: const Text('ナスカの語尾'),
+      subtitle: Text('ホームのアシスタント「ナスカ」のセリフの語尾です (現在: 「$suffix」)'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _editSuffix(context, ref, suffix),
+    );
+  }
+
+  Future<void> _editSuffix(
+    BuildContext context,
+    WidgetRef ref,
+    String current,
+  ) async {
+    final controller = TextEditingController(text: current);
+    try {
+      final picked = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('ナスカの語尾'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: '語尾',
+              helperText: '空にすると既定の「$nasukaDefaultSpeechSuffix」に戻ります',
+            ),
+            onSubmitted: (value) => Navigator.pop(dialogContext, value),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, controller.text),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      );
+      if (picked != null) {
+        await ref.read(nasukaSpeechSuffixProvider.notifier).set(picked);
+      }
+    } finally {
+      controller.dispose();
     }
   }
 }
