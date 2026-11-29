@@ -11,14 +11,37 @@ import 'package:material_ui/material_ui.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
+import 'home_assistant_overlay.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  /// Whether the status list is scrolled to its bottom; the
+  /// Nasuka overlay (plan 166) lifts itself out of the way of
+  /// the last sections while it is.
+  final ValueNotifier<bool> _nearBottom = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _nearBottom.dispose();
+    super.dispose();
+  }
+
+  void _updateNearBottom(bool nearBottom) {
+    if (_nearBottom.value != nearBottom) {
+      _nearBottom.value = nearBottom;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
 
@@ -34,36 +57,91 @@ class HomeScreen extends ConsumerWidget {
             ),
         ],
       ),
-      body: registrations.when(
-        loading: () => const LoadingView(),
-        error: (e, _) => ErrorView(
-          message: '登録情報の読み込みに失敗しました。',
-          onRetry: () => ref.read(registrationsProvider.notifier).reload(),
-        ),
-        data: (_) {
-          if (selected == null) {
-            return NoDeviceView(
-              onRegister: () =>
-                  ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
-            );
-          }
-          return _StatusList(reg: selected);
-        },
+      body: Stack(
+        children: [
+          registrations.when(
+            loading: () => const LoadingView(),
+            error: (e, _) => ErrorView(
+              message: '登録情報の読み込みに失敗しました。',
+              onRetry: () => ref.read(registrationsProvider.notifier).reload(),
+            ),
+            data: (_) {
+              if (selected == null) {
+                return NoDeviceView(
+                  onRegister: () => ref
+                      .read(tabIndexProvider.notifier)
+                      .select(AppTabs.settings),
+                );
+              }
+              return _StatusList(
+                reg: selected,
+                onNearBottomChanged: _updateNearBottom,
+              );
+            },
+          ),
+          HomeAssistantOverlay(
+            reg: selected,
+            avoidBottomListenable: _nearBottom,
+          ),
+        ],
       ),
     );
   }
 }
 
-class _StatusList extends ConsumerWidget {
-  const _StatusList({required this.reg});
+class _StatusList extends ConsumerStatefulWidget {
+  const _StatusList({required this.reg, this.onNearBottomChanged});
 
   final RegisteredNasne reg;
+  final ValueChanged<bool>? onNearBottomChanged;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_StatusList> createState() => _StatusListState();
+}
+
+class _StatusListState extends ConsumerState<_StatusList> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_notifyNearBottom);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _notifyNearBottom();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _StatusList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _notifyNearBottom();
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_notifyNearBottom);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _notifyNearBottom() {
+    final cb = widget.onNearBottomChanged;
+    if (cb == null || !_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final nearBottom =
+        pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - 32.0;
+    cb(nearBottom);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reg = widget.reg;
     return RefreshIndicator(
       onRefresh: () async => invalidateDeviceData(ref, reg),
       child: ListView(
+        controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           // TV: the status list is display-only content; its
