@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""nasne EPG 採取スクリプト (torne mobile HB の BS 番組表ジャンル色検証 / CS 版数表の採取用).
+"""nasne EPG 採取スクリプト (torne mobile HB の BS 番組表ジャンル色検証 / CS 番組表の採取用).
 
 アプリ (torne mobile HB) と同一の経路で nasne から番組表 (EPG) を取得し,
 生データをファイルに保存する。あわせて, 取得できたイベントのうち
@@ -10,21 +10,36 @@
 検証の焦点は次の 2 点:
   1. nasne が配信する EPG ペイロードに content descriptor が残っているか
      (放送波の EIT にジャンルが含まれること自体は規格上確定している)
-  2. アプリのパーサが BS (衛星) 経路でそれを拾える形で届いているか
+  2. アプリのパーサが衛星経路でそれを拾える形で届いているか
      (セクションの table_id の内訳が手がかりになる)
 
 あわせて, 版数表 (EPGVersionInfoGet の応答) はバイナリ全量をそのまま
-保存する。衛星バンド (type 3) には BS と CS のサービスが混在するため,
-CS が受信できる環境で実行すれば, CS の版数表に現れる flags の分布と
-レコード長を確定させるためのフィクスチャとしても使える
-(CS の番組表対応に必要)。
+保存する。broadcastingType は 2 = 地デジ, 3 = BS, 4 = CS で, CS は
+type 4 で独立に取得できる (type 3 に CS は混ざらない)。CS が受信でき,
+番組表データが機体に蓄積されている環境で --type 4 を実行すれば,
+CS の EPGGet 応答 (サービス単位で番組がどう返るか, table_id 0x61 系の
+セクションが来るか) を確定させるための採取になる。
+
+サービスの選び方 (全バンド共通):
+  版数表のレコード長は flags によって変わり (144 バイト級 / 80 バイト級 /
+  8 バイト), 固定ストライドでは読めない。そのため, channelListGet で
+  得た三つ組 (networkId, transportStreamId, serviceId) の 6 バイト列を
+  版数表の生バイト列から検索する「アンカー走査」でレコード位置を特定し,
+  版数表に現れる三つ組のうち serviceType != 192 (データ系以外) のものを
+  EPGGet の要求集合にする。
+
+EPGGet が失敗しても採取は止めない:
+  一括要求がエラーや空を返した場合はサービス単位の要求に切り替え,
+  取得できた応答はすべて保存する。チャンネル一覧と版数表は EPGGet より
+  先に保存されるため, EPGGet が全滅しても採取材料は残る。
 
 アプリの取得経路 (lib/core/services/epg.dart, plan 21/24 の実測形式):
   1. GET /status/networkIfInfoGet           -> MAC アドレス (トークン導出用)
   2. GET /status/channelListGet?broadcastingType=<t>
   3. GET /status/EPGVersionInfoGet?broadcastingType=<t>  (バイナリ版表)
-  4. 版表からサービス一覧を作り, EPGGet リクエストボディを組み立てる
-     (8 バイトヘッダ + サービス毎 24 バイト, 基本/拡張の全セグメント要求)
+  4. 版表をアンカー走査してサービス一覧を作り, EPGGet リクエストボディを
+     組み立てる (8 バイトヘッダ + サービス毎 24 バイト,
+     基本/拡張の全セグメント要求)
   5. POST /chEpg/EPGGet (Content-Type: application/binary,
      X-DTVToken = base64(SHA1(PIN + "/chEpg/EPGGet" + body 先頭 256 バイト)),
      PIN は MAC アドレスの下 3 オクテット)
@@ -36,10 +51,10 @@ CS が受信できる環境で実行すれば, CS の版数表に現れる flags
 すべての取得は読み取り専用で, 機体の設定は変更しない。
 
 使い方:
-  python3 capture_epg.py <nasne の IP> [--type 3] [--outdir epg_capture_out]
+  python3 capture_epg.py <nasne の IP> [--type 4] [--outdir epg_capture_out]
 
-  --type は WebAPI の broadcastingType。3 = 衛星 (BS/CS), 2 = 地デジ。
-  既定は 3 (衛星)。Python 3.8+ / 標準ライブラリのみ。
+  --type は WebAPI の broadcastingType。2 = 地デジ, 3 = BS, 4 = CS。
+  既定は 3 (BS)。Python 3.8+ / 標準ライブラリのみ。
 """
 
 import argparse
@@ -75,9 +90,14 @@ GENRE_LV1_LABELS = {
 }
 
 VERSION_TABLE_HEADER = 12
-VERSION_TABLE_RECORD = 144
 EPG_GET_HEADER = 8
 EPG_GET_RECORD = 24
+
+BAND_LABELS = {2: "地デジ", 3: "BS", 4: "CS"}
+
+
+class PostError(Exception):
+    """EPGGet (POST) の失敗。採取全体は止めず, 呼び出し側で扱う。"""
 
 
 def fail(message):
@@ -100,6 +120,7 @@ def http_get(host, path, params=None, timeout=30):
 
 
 def http_post_binary(host, path, body, token, timeout=120):
+    """EPGGet 用 POST。失敗時は PostError を送出する (プロセスは止めない)。"""
     url = f"http://{host}:{PORT}{path}"
     req = urllib.request.Request(
         url,
@@ -114,10 +135,10 @@ def http_post_binary(host, path, body, token, timeout=120):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
-        fail(f"POST {path} が HTTP {e.code} を返しました: "
-             f"{e.read()[:200]!r}")
+        detail = e.read()[:200]
+        raise PostError(f"HTTP {e.code}: {detail!r}") from e
     except OSError as e:
-        fail(f"POST {path} に失敗しました: {e}")
+        raise PostError(str(e)) from e
 
 
 def u16be(b, off):
@@ -129,46 +150,44 @@ def bcd(v):
 
 
 # ---------------------------------------------------------------------------
-# 版表 (EPGVersionInfoGet) の解析 — アプリ lib/core/parsing/epg.dart の移植
+# 版表 (EPGVersionInfoGet) からのサービス選択 — アンカー走査
 # ---------------------------------------------------------------------------
 
-def parse_version_services_terrestrial(table):
-    """地デジ: flags 0xc000 のレコードが続く間を列挙する。"""
+def select_services_anchor(table, channels):
+    """channelListGet の三つ組のバイト列を版数表から検索し, 版数表に
+    現れるサービスのうち serviceType != 192 のものを要求集合にする。
+
+    戻り値: (services, not_in_table, flags_hist)
+      services     [(networkId, transportStreamId, serviceId), ...]
+                   (channelListGet の並び順, 重複なし)
+      not_in_table 版数表に三つ組が現れなかったサービスの一覧
+      flags_hist   {flags 値: 件数} (レコード位置 +6 の u16)
+    """
     services = []
-    offset = VERSION_TABLE_HEADER
-    while offset + VERSION_TABLE_RECORD <= len(table):
-        if u16be(table, offset + 6) != 0xC000:
-            break
-        services.append((
-            u16be(table, offset),
-            u16be(table, offset + 2),
-            u16be(table, offset + 4),
-        ))
-        offset += VERSION_TABLE_RECORD
-    return services
-
-
-def parse_version_services_satellite(table, channels):
-    """衛星: 版表の全スロットを走査し, チャンネル一覧の映像サービス
-    (serviceType == 1) と三つ組みが一致するものだけを残す。"""
-    known = {
-        (c["networkId"], c["transportStreamId"], c["serviceId"])
-        for c in channels if c.get("serviceType") == 1
-    }
+    not_in_table = []
+    flags_hist = {}
     seen = set()
-    services = []
-    p = VERSION_TABLE_HEADER
-    while p + VERSION_TABLE_RECORD <= len(table):
-        key = (
-            u16be(table, p),
-            u16be(table, p + 2),
-            u16be(table, p + 4),
-        )
-        if key in known and key not in seen:
-            seen.add(key)
-            services.append(key)
-        p += VERSION_TABLE_RECORD
-    return services
+    for c in channels:
+        if c.get("serviceType") == 192:
+            continue
+        triple = (c["networkId"], c["transportStreamId"], c["serviceId"])
+        if triple in seen:
+            continue
+        seen.add(triple)
+        nid, tsid, sid = triple
+        anchor = bytes([
+            (nid >> 8) & 0xFF, nid & 0xFF,
+            (tsid >> 8) & 0xFF, tsid & 0xFF,
+            (sid >> 8) & 0xFF, sid & 0xFF,
+        ])
+        pos = table.find(anchor, VERSION_TABLE_HEADER)
+        if pos < 0:
+            not_in_table.append(triple)
+            continue
+        flags = u16be(table, pos + 6)
+        flags_hist[flags] = flags_hist.get(flags, 0) + 1
+        services.append(triple)
+    return services, not_in_table, flags_hist
 
 
 def build_epg_get_body(services):
@@ -207,6 +226,18 @@ def derive_pin(mac_addr):
     if len(stripped) < 12:
         fail(f"MAC アドレスの形式が想定と違います: {mac_addr!r}")
     return stripped[6:]
+
+
+def decode_epg_response(response_raw):
+    """EPGGet 応答の復号: XOR 0x9d -> zlib 展開。
+    失敗 (空応答含む) は None を返す。"""
+    if not response_raw:
+        return None
+    deobfuscated = bytes(b ^ XOR_KEY for b in response_raw)
+    try:
+        return zlib.decompressobj().decompress(deobfuscated)
+    except zlib.error:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +281,8 @@ def table_class(table_id):
 
 def find_sections(plain, channels, broadcasting_type):
     """アプリと同じアンカー方式: チャンネルの (tsid, onid) バイト列を
-    探し, table_id / serviceId / 長さ / CRC で検証したものだけを拾う。"""
+    探し, table_id / serviceId / 長さ / CRC で検証したものだけを拾う。
+    table_id 0x60〜0x6f は衛星バンド (BS=3 / CS=4) でのみ受け付ける。"""
     found = {}  # offset -> (total_length, channel)
     for ch in channels:
         tsid = ch["transportStreamId"]
@@ -272,7 +304,7 @@ def find_sections(plain, channels, broadcasting_type):
             is_eit = (
                 table_id in (0x4E, 0x4F)
                 or 0x50 <= table_id <= 0x5F
-                or (broadcasting_type == 3 and 0x60 <= table_id <= 0x6F)
+                or (broadcasting_type in (3, 4) and 0x60 <= table_id <= 0x6F)
             )
             if not is_eit:
                 continue
@@ -333,20 +365,38 @@ def main():
                     "版数表などの生データ一式も保存する")
     parser.add_argument("host", help="nasne の IP アドレス (例: 192.168.1.10)")
     parser.add_argument("--type", type=int, default=3,
-                        help="broadcastingType (3=衛星 BS/CS, 2=地デジ; 既定 3)")
+                        help="broadcastingType (2=地デジ, 3=BS, 4=CS; 既定 3)")
     parser.add_argument("--outdir", default="epg_capture_out",
                         help="保存先フォルダ (既定 epg_capture_out)")
     args = parser.parse_args()
     host = args.host
     btype = args.type
-    band = "衛星 (BS/CS)" if btype == 3 else \
-        "地デジ" if btype == 2 else f"type={btype}"
+    band = BAND_LABELS.get(btype, f"type={btype}")
 
     lines = []
 
     def out_line(text=""):
         print(text)
         lines.append(text)
+
+    os.makedirs(args.outdir, exist_ok=True)
+    saved = {}
+
+    def save(name, data):
+        path = os.path.join(args.outdir, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        saved[name] = len(data)
+
+    def write_summary():
+        out_line("")
+        out_line(f"保存ファイル ({args.outdir}/):")
+        for name in sorted(saved):
+            out_line(f"  {name}: {saved[name]} バイト")
+        summary_path = os.path.join(args.outdir, f"summary_type{btype}.txt")
+        with open(summary_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        print(f"サマリを {summary_path} に保存しました")
 
     out_line(f"nasne EPG 採取: host={host} broadcastingType={btype} ({band})")
     out_line(f"実行日時: {datetime.now().astimezone().isoformat(timespec='seconds')}")
@@ -361,62 +411,99 @@ def main():
     pin = derive_pin(mac)
     out_line(f"機体 MAC アドレス: {mac}")
 
-    # 2. チャンネル一覧
+    # 2. チャンネル一覧 (取得でき次第すぐ保存する)
     channels_raw = http_get(host, "/status/channelListGet",
                             {"broadcastingType": str(btype)})
+    save(f"channels_type{btype}.json", channels_raw)
     channels_doc = json.loads(channels_raw.decode("utf-8"))
     channels = channels_doc.get("channel") or []
-    video_channels = [c for c in channels if c.get("serviceType") == 1]
-    out_line(f"チャンネル一覧: {len(channels)} 件 "
-             f"(映像サービス {len(video_channels)} 件)")
+    out_line(f"チャンネル一覧: {len(channels)} 件")
 
-    # 3. 版表
+    # 3. 版表 (取得でき次第すぐ保存する)
     version_table = http_get(host, "/status/EPGVersionInfoGet",
                              {"broadcastingType": str(btype)})
+    save(f"epg_version_table_type{btype}.bin", version_table)
     out_line(f"EPG 版表: {len(version_table)} バイト")
 
-    # 4. サービス一覧 (バンドで解析方法が違う — アプリと同じ分岐)
-    if btype == 3:
-        services = parse_version_services_satellite(version_table, channels)
-    else:
-        services = parse_version_services_terrestrial(version_table)
-    out_line(f"取得対象サービス: {len(services)} 件")
+    # 4. サービス選択 (アンカー走査, 全バンド共通)
+    services, not_in_table, flags_hist = \
+        select_services_anchor(version_table, channels)
+    nont192 = sum(1 for c in channels if c.get("serviceType") != 192)
+    out_line(f"serviceType != 192 のチャンネル: {nont192} 件")
+    out_line(f"取得対象サービス (版数表に現れるもの): {len(services)} 件")
+    if not_in_table:
+        out_line(f"版数表に現れないサービス: {len(not_in_table)} 件 "
+                 f"(要求集合には含めない)")
+    if flags_hist:
+        hist = ", ".join(f"0x{f:04x}: {n} 件"
+                         for f, n in sorted(flags_hist.items()))
+        out_line(f"版数表レコードの flags 内訳: {hist}")
     if not services:
-        fail("取得対象サービスが 0 件です。版表が空か, チャンネル一覧と"
-             "一致しません (番組表データがまだ作られていない可能性があります)")
+        out_line("")
+        out_line("取得対象サービスが 0 件のため, EPGGet は行いません。"
+                 "チャンネル一覧と版数表は保存済みです "
+                 "(番組表データがまだ作られていない可能性があります)。")
+        write_summary()
+        return
 
-    # 5. EPGGet
+    # 5. EPGGet — まず一括要求。失敗や空応答ならサービス単位に切り替える
     body = build_epg_get_body(services)
-    token = compute_token(pin, "/chEpg/EPGGet", body)
-    response_raw = http_post_binary(host, "/chEpg/EPGGet", body, token)
-    out_line(f"EPGGet 応答 (生): {len(response_raw)} バイト")
-
-    # 6. 復号: XOR 0x9d -> zlib
-    deobfuscated = bytes(b ^ XOR_KEY for b in response_raw)
+    save(f"epg_get_request_type{btype}.bin", body)
+    plain = None
     try:
-        plain = zlib.decompressobj().decompress(deobfuscated)
-    except zlib.error as e:
-        fail(f"応答の zlib 展開に失敗しました: {e}")
+        response_raw = http_post_binary(
+            host, "/chEpg/EPGGet", body,
+            compute_token(pin, "/chEpg/EPGGet", body))
+        plain = decode_epg_response(response_raw)
+        if plain is None:
+            out_line(f"EPGGet 一括要求: 応答 {len(response_raw)} バイト "
+                     f"だが復号できないため, サービス単位の要求に切り替えます")
+        else:
+            save(f"epg_get_response_type{btype}.raw", response_raw)
+            out_line(f"EPGGet 一括要求: 応答 {len(response_raw)} バイト, "
+                     f"復号後 {len(plain)} バイト")
+    except PostError as e:
+        out_line(f"EPGGet 一括要求が失敗しました ({e})。"
+                 f"サービス単位の要求に切り替えます")
+
+    if plain is None:
+        plains = []
+        failed = []
+        for triple in services:
+            single = build_epg_get_body([triple])
+            try:
+                raw = http_post_binary(
+                    host, "/chEpg/EPGGet", single,
+                    compute_token(pin, "/chEpg/EPGGet", single), timeout=60)
+            except PostError as e:
+                failed.append((triple, str(e)))
+                continue
+            decoded = decode_epg_response(raw)
+            if decoded is None:
+                failed.append((triple, f"応答 {len(raw)} バイト, 復号不可"))
+                continue
+            save(f"epg_get_response_type{btype}_svc{triple[2]}.raw", raw)
+            plains.append(decoded)
+        out_line(f"EPGGet サービス単位要求: {len(plains)} 件成功 / "
+                 f"{len(failed)} 件失敗")
+        for triple, reason in failed:
+            out_line(f"  失敗 sid={triple[2]}: {reason}")
+        if plains:
+            plain = b"".join(plains)
+
+    if plain is None:
+        out_line("")
+        out_line("EPGGet の応答は得られませんでした。チャンネル一覧と"
+                 "版数表は保存済みです (機体に番組表データが蓄積されて"
+                 "いない場合, 衛星バンドではこの結果になります)。")
+        write_summary()
+        return
+
+    save(f"epg_eit_type{btype}.bin", plain)
     out_line(f"復号後の EIT 連結: {len(plain)} バイト")
     out_line("")
 
-    # 保存
-    os.makedirs(args.outdir, exist_ok=True)
-    saved = {}
-
-    def save(name, data):
-        path = os.path.join(args.outdir, name)
-        with open(path, "wb") as f:
-            f.write(data)
-        saved[name] = len(data)
-
-    save(f"channels_type{btype}.json", channels_raw)
-    save(f"epg_version_table_type{btype}.bin", version_table)
-    save(f"epg_get_request_type{btype}.bin", body)
-    save(f"epg_get_response_type{btype}.raw", response_raw)
-    save(f"epg_eit_type{btype}.bin", plain)
-
-    # 7. セクション走査と集計 (アプリのパーサと同じアンカー方式)
+    # 6. セクション走査と集計 (アプリのパーサと同じアンカー方式)
     sections = find_sections(plain, channels, btype)
     class_counts = {}
     per_service = {}  # service triple -> {key: [has_title, genre]}
@@ -485,15 +572,7 @@ def main():
         out_line("一次判定: nasne のペイロードに content descriptor が"
                  f"残っている。残る問題はアプリのパーサが {band} の経路で"
                  "拾えているかで, 保存した EIT バイナリで検証できる。")
-    out_line("")
-    out_line(f"保存ファイル ({args.outdir}/):")
-    for name in sorted(saved):
-        out_line(f"  {name}: {saved[name]} バイト")
-
-    summary_path = os.path.join(args.outdir, f"summary_type{btype}.txt")
-    with open(summary_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    print(f"サマリを {summary_path} に保存しました")
+    write_summary()
 
 
 if __name__ == "__main__":
