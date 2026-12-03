@@ -607,6 +607,24 @@ void invalidateDeviceData(WidgetRef ref, RegisteredNasne reg) {
   ref.invalidate(liveChannelsProvider(reg));
 }
 
+/// Drops the shared HTTP client and refreshes every registered
+/// unit's data (plan 175): after the network path changes under
+/// the app — the Tailscale VPN coming up is the case this serves
+/// — the pooled sockets the client holds predate the change and
+/// can point at a route that no longer exists. Invalidating
+/// [httpClientProvider] cascades through the service providers
+/// to every per-device provider; [invalidateDeviceData] then
+/// drops the data itself so the screens re-fetch.
+void resetNetworkAndInvalidateDevices(
+  WidgetRef ref,
+  Iterable<RegisteredNasne> regs,
+) {
+  ref.invalidate(httpClientProvider);
+  for (final reg in regs) {
+    invalidateDeviceData(ref, reg);
+  }
+}
+
 /// Deletes [schedule] on [reg]'s device and invalidates the
 /// reservation list, so every consumer of it — the schedules
 /// tab, the guide's reserved marking (plan 120) — repaints

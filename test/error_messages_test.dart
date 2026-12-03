@@ -39,6 +39,22 @@ void main() {
         'このタイトルは保護されているため削除できません。',
       );
     });
+
+    test('a tuner-busy refusal (511) names the busy tuner', () {
+      final error = NasneError.http(511, 'dtcp:http');
+      expect(isTunerBusyError(error), isTrue);
+      expect(userMessageForError(error), 'nasne のチューナーが現在使用中です。');
+      expect(
+        errorNextStepForError(error),
+        '他の視聴や録画が終わると再生できます。少し待ってからもう一度お試しください。',
+      );
+    });
+
+    test('other http statuses are not the tuner-busy error', () {
+      expect(isTunerBusyError(NasneError.http(512, 'dtcp:http')), isFalse);
+      expect(isTunerBusyError(NasneError.http(503, 'dtcp:http')), isFalse);
+      expect(isTunerBusyError(NasneError.unreachable('dtcp:http')), isFalse);
+    });
   });
 
   group('errorNextStepForError', () {

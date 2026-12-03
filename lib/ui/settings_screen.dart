@@ -289,6 +289,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(autoPlayNextEpisodeProvider.notifier).set(value),
           ),
+          // The Tailscale entry (plan 175): Android only, and
+          // the tile itself renders nothing while the Tailscale
+          // app is absent.
+          if (Platform.isAndroid) const TailscaleLaunchTile(),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -681,6 +685,8 @@ class PlaybackBufferSetting extends ConsumerWidget {
           Text(
             '再生位置より先の内容をためておく量です。回線が不安定な環境では、'
             '大きくすると途切れにくくなります。大きくするほどメモリの使用量が増えます。'
+            'TV 視聴では、この量が一時停止でためられる長さ'
+            '(タイムシフト) の上限にもなります。'
             '次の再生から反映されます。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
@@ -906,6 +912,39 @@ class EpgReservedStyleSetting extends ConsumerWidget {
     if (picked != null && picked != current) {
       await ref.read(epgReservedStyleProvider.notifier).set(picked);
     }
+  }
+}
+
+/// The Tailscale entry (plan 175): opens the Tailscale app
+/// so the viewer can bring the VPN up before using a unit
+/// that sits on the tailnet, and tells the startup guard a
+/// launch happened, so returning to the app re-checks the
+/// unit and refreshes it. Renders nothing while the Tailscale
+/// app is not installed (or while that is still being
+/// determined): without the app there is nothing to open.
+class TailscaleLaunchTile extends ConsumerWidget {
+  const TailscaleLaunchTile({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final installed = ref.watch(tailscaleInstalledProvider).value ?? false;
+    if (!installed) return const SizedBox.shrink();
+    return ListTile(
+      leading: const Icon(Icons.vpn_lock),
+      title: const Text('Tailscale を開く'),
+      subtitle: const Text('外出先から nasne につなぐときは、Tailscale の VPN をオンにします'),
+      onTap: () async {
+        final launched = await ref
+            .read(tailscaleHelperProvider)
+            .launchTailscale();
+        if (!context.mounted) return;
+        if (launched) {
+          ref.read(tailscaleLaunchSignalProvider.notifier).notifyLaunched();
+        } else {
+          showSnack(context, 'Tailscale アプリを開けませんでした');
+        }
+      },
+    );
   }
 }
 

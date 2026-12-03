@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -164,6 +166,16 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TAILSCALE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isVpnActive" -> result.success(isVpnActive())
+                    "isTailscaleInstalled" -> result.success(isTailscaleInstalled())
+                    "tryConnectTailscale" -> result.success(tryConnectTailscale())
+                    "launchTailscale" -> result.success(launchTailscale())
+                    else -> result.notImplemented()
+                }
+            }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, AKE_SOCKET_EVENTS_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -193,6 +205,80 @@ class MainActivity : FlutterActivity() {
             false
         }
     }
+
+    // Tailscale integration (plan 175): the Dart side's startup
+    // guard polls these to decide whether a unit that does not
+    // answer yet is simply on the other side of a VPN that has
+    // not come up. Every helper answers false on any failure —
+    // the Dart side treats false as "no Tailscale route", never
+    // as an error worth surfacing.
+
+    // Whether any VPN transport is up. The platform cannot say
+    // whose VPN it is; paired with isTailscaleInstalled on the
+    // Dart side it is the "the tailnet may already be there"
+    // signal.
+    private fun isVpnActive(): Boolean =
+        try {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager ?: return false
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                true
+            } else {
+                cm.allNetworks.any { network ->
+                    cm.getNetworkCapabilities(network)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+    // The Tailscale app's launch intent: the leanback form on
+    // TV devices, the regular one elsewhere. Null when the app
+    // is absent — which is also the installed check (the
+    // manifest's <queries> entry keeps the package visible to
+    // us on Android 11+).
+    private fun tailscaleLaunchIntent(): Intent? =
+        packageManager.getLeanbackLaunchIntentForPackage(TAILSCALE_PACKAGE)
+            ?: packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+
+    private fun isTailscaleInstalled(): Boolean =
+        try {
+            tailscaleLaunchIntent() != null
+        } catch (_: Exception) {
+            false
+        }
+
+    // Asks the Tailscale app to bring its VPN up in the
+    // background via its documented connect broadcast. True
+    // means the request was handed over; whether the VPN
+    // actually comes up is for the Dart side's reachability
+    // polling to observe.
+    private fun tryConnectTailscale(): Boolean =
+        try {
+            val intent = Intent("com.tailscale.ipn.CONNECT_VPN").apply {
+                setClassName(TAILSCALE_PACKAGE, "com.tailscale.ipn.IPNReceiver")
+                addFlags(
+                    Intent.FLAG_INCLUDE_STOPPED_PACKAGES or
+                        Intent.FLAG_RECEIVER_FOREGROUND,
+                )
+            }
+            sendBroadcast(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun launchTailscale(): Boolean =
+        try {
+            val intent = tailscaleLaunchIntent() ?: return false
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
 
     private fun emitAkeEvent(event: Map<String, Any?>) {
         mainHandler.post { akeEventSink?.success(event) }
@@ -554,6 +640,8 @@ class MainActivity : FlutterActivity() {
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
         private const val APP_ICON_CHANNEL = "com.markun.tmhb/app_icon"
+        private const val TAILSCALE_CHANNEL = "com.markun.tmhb/tailscale"
+        private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         private const val REQUEST_READ_EXTERNAL_STORAGE = 7411
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
         private const val LOG_EXPORT_DIRECTORY_NAME = "tmhb-log"

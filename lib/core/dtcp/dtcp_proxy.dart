@@ -450,6 +450,64 @@ class DtcpProxy {
   /// The seekable window bound in force (plan 126).
   int get windowCapBytesInForce => _window.capBytes;
 
+  /// Plaintext bytes currently banked in the prefetch queue,
+  /// ahead of the player (plan 175): while the viewer pauses
+  /// a live stream the pump keeps filling the queue up to the
+  /// cap, and that bank is the live timeshift reservoir.
+  int get bankedPlainBytes => _queue.bufferedBytes;
+
+  /// The bank's depth in seconds of content (plan 175): the
+  /// lag behind the live edge a paused viewer has built up,
+  /// and the amount a catch-up rate can drain. Null when no
+  /// depth can be stated: seekable (recorded) playback, a
+  /// non-live stream, or before the production rate has been
+  /// measured.
+  double? get liveBankSeconds {
+    if (_seekable || !_isLive) return null;
+    final rate = productionBytesPerSecond;
+    if (rate == null || rate <= 0) return null;
+    return _queue.bufferedBytes / rate;
+  }
+
+  /// The measured plaintext production rate of the live
+  /// pump, in bytes per second (plan 175): samples of the
+  /// cumulative production counter over a trailing window.
+  /// When production stalls — the queue sits at the cap and
+  /// the pump waits for the player — no fresh samples arrive
+  /// and the last measured rate is held, which is exactly
+  /// when the bank's depth matters. Null until a full second
+  /// of production has been sampled.
+  double? get productionBytesPerSecond {
+    final samples = _productionSamples;
+    if (samples.length >= 2) {
+      final first = samples.first;
+      final last = samples.last;
+      final span = last.time.difference(first.time).inMicroseconds / 1e6;
+      if (span >= 1.0 && last.bytes > first.bytes) {
+        _lastProductionRate = (last.bytes - first.bytes) / span;
+      }
+    }
+    return _lastProductionRate;
+  }
+
+  /// Records a production sample for
+  /// [productionBytesPerSecond]: called by the pump as
+  /// decrypted pieces land, throttled to a few samples a
+  /// second over a trailing window.
+  void _noteProductionSample() {
+    final now = DateTime.now();
+    final samples = _productionSamples;
+    if (samples.isNotEmpty &&
+        now.difference(samples.last.time) < const Duration(milliseconds: 200)) {
+      return;
+    }
+    samples.add((time: now, bytes: _producedPlainBytes));
+    final cutoff = now.subtract(const Duration(seconds: 15));
+    while (samples.length > 2 && samples.first.time.isBefore(cutoff)) {
+      samples.removeAt(0);
+    }
+  }
+
   bool get _seekable =>
       _totalBytes != null &&
       _totalBytes > 0 &&
@@ -464,6 +522,13 @@ class DtcpProxy {
   final int _prefetchCapBytes;
   int _cipherBytes = 0;
   int _servedBytes = 0;
+
+  /// Cumulative decrypted bytes the live pump has produced
+  /// (plan 175; mirrors the pump's own counter so the
+  /// production-rate sampler can read it).
+  int _producedPlainBytes = 0;
+  final List<({DateTime time, int bytes})> _productionSamples = [];
+  double? _lastProductionRate;
   int _requestCount = 0;
   bool _claimed = false;
   bool _stopRequested = false;
@@ -627,6 +692,11 @@ class DtcpProxy {
   /// 5xx, 408, the 512 busy refusal the open path already
   /// retries (plan 80), and 401/403, which pair with the
   /// forced re-authentication in [_shouldReauthenticate].
+  /// 511 joins the set on the same terms (plan 175): it is
+  /// the live endpoint's tuner-busy answer — the tuner is
+  /// held by another viewing or a recording — and the tuner
+  /// frees up on its own, so asking again after a backoff can
+  /// succeed where the first ask could not.
   /// Everything else — a refusal the device committed to
   /// (404/406/416 and the other 4xx), a parse or validation
   /// failure — cannot be fixed by asking again and surfaces
@@ -643,6 +713,7 @@ class DtcpProxy {
           '502',
           '503',
           '504',
+          '511',
           '512',
         }.contains(error.code);
       }
@@ -660,7 +731,9 @@ class DtcpProxy {
 
   /// Whether a reconnect attempt should first force a fresh
   /// AKE authentication (plan 129): the failure itself names
-  /// authentication or server state (401/403/500/503/512), or
+  /// authentication or server state (401/403/500/503/512, and
+  /// 511 since plan 175 — a tuner-busy refusal surfacing
+  /// mid-reconnect rides the same possibly-stale session), or
   /// failures are repeating — the second consecutive failure
   /// re-authenticates even when each looked purely network,
   /// because after a long outage the source-side session is
@@ -668,7 +741,14 @@ class DtcpProxy {
   static bool _shouldReauthenticate(Object? error, int consecutiveErrors) {
     if (consecutiveErrors >= 2) return true;
     if (error is NasneError && error.category == NasneErrorCategory.http) {
-      return const {'401', '403', '500', '503', '512'}.contains(error.code);
+      return const {
+        '401',
+        '403',
+        '500',
+        '503',
+        '511',
+        '512',
+      }.contains(error.code);
     }
     return false;
   }
@@ -825,6 +905,7 @@ class DtcpProxy {
             final pieces = await decryptor.add(chunk);
             packets = basePackets + decryptor.packetsDecrypted;
             plainBytes = basePlainBytes + decryptor.plaintextBytes;
+            _producedPlainBytes = plainBytes;
             for (var piece in pieces) {
               consecutiveErrors = 0;
               if (skipPlainBytes > 0) {
@@ -847,6 +928,7 @@ class DtcpProxy {
               _queue.add(piece);
               chaseServedPlainBytes += piece.length;
             }
+            _noteProductionSample();
             if (packets > lastMilestone &&
                 (packets == 1 || packets % 50 == 0)) {
               lastMilestone = packets;

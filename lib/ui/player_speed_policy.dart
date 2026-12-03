@@ -15,11 +15,15 @@
 /// Rates above 2.0 trade away the audio's intelligibility
 /// and are not offered.
 ///
-/// Live viewing gets no speed control: a live stream has no
-/// reservoir to catch up from, so a rate above 1.0 only makes
-/// mpv chase the live edge and stall against the proxy. The
-/// control is a recorded-playback feature, like the official
-/// one.
+/// Live viewing gets no manual speed control: with nothing
+/// banked, a rate above 1.0 only makes mpv chase the live
+/// edge and stall against the proxy. The manual control is
+/// a recorded-playback feature, like the official one.
+/// What live gained instead (plan 175) is an automatic
+/// catch-up: while the viewer pauses, the proxy banks the
+/// stream, and that bank is a reservoir after all — the
+/// player drains it at the stepped rates of
+/// player_live_timeshift_policy, without a menu.
 library;
 
 /// The playback rates the player screen offers, ascending.
