@@ -31,6 +31,7 @@ Future<void> startPlaybackAndShowPlayer({
   required Widget Function(PlaybackSession session) buildPlayer,
   required String unsupportedSubject,
   String startFailureMessage = '再生を開始できませんでした',
+  Future<void> Function()? onStartFailed,
 }) async {
   try {
     final session = await start();
@@ -58,6 +59,12 @@ Future<void> startPlaybackAndShowPlayer({
       // is included.
       ref.read(diagLogProvider)(DiagCategory.ui, 'playback start failed: $e');
       await showPlaybackErrorDialog(context, e);
+      // The failure hook runs after the error itself has
+      // been presented: the live viewer's automatic
+      // diagnosis hangs off it (live_diagnostics.dart).
+      // The unsupported and validation branches above
+      // already name their cause, so they do not run it.
+      if (context.mounted) await onStartFailed?.call();
     }
   } catch (e) {
     if (!context.mounted) return;
@@ -66,6 +73,7 @@ Future<void> startPlaybackAndShowPlayer({
       'playback start failed (unclassified): $e',
     );
     showSnack(context, startFailureMessage);
+    await onStartFailed?.call();
   }
 }
 

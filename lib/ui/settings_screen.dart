@@ -18,6 +18,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/store_directory.dart';
 import '../core/core.dart';
+import 'antenna_monitor_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'epg_reserved_style.dart';
@@ -265,6 +266,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // hardware's, and the desktop builds are out of
           // scope (see player_hwdec_policy.dart).
           if (Platform.isAndroid) const VideoHwdecSetting(),
+          // The antenna level screen (adopted from
+          // nullpon19's fork): measures the selected
+          // nasne's reception per physical channel.
+          if (selected != null)
+            ListTile(
+              title: const Text('アンテナ受信レベル'),
+              subtitle: const Text('物理チャンネルごとの受信レベルと BER を測定します'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => AntennaMonitorScreen(reg: selected),
+                ),
+              ),
+            ),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(

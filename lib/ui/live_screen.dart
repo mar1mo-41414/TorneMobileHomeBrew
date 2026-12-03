@@ -25,6 +25,7 @@ import '../core/core.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_title_badges.dart';
 import 'format.dart';
+import 'live_diagnostics.dart';
 import 'playback_launcher.dart';
 import 'player_screen.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
@@ -485,6 +486,12 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
         },
         unsupportedSubject: 'TV視聴',
         startFailureMessage: '視聴を開始できませんでした',
+        // A failed live start is diagnosed automatically
+        // (live_diagnostics.dart, adopted from nullpon19's
+        // fork): reachability, B-CAS, tuner contention,
+        // then the channel's antenna level.
+        onStartFailed: () =>
+            showLiveStartDiagnosis(context, ref, reg: reg, channel: channel),
       );
     } finally {
       if (mounted) setState(() => _starting = false);

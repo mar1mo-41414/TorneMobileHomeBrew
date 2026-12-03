@@ -63,6 +63,15 @@ const List<FeatureCredit> featureCredits = [
         '一括削除の対象外で、確認ダイアログは対象のタイトルを'
         '名前で明示します。',
   ),
+  FeatureCredit(
+    name: 'アンテナ受信レベル確認と視聴開始失敗時の自動診断',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '設定の「アンテナ受信レベル」で物理チャンネルごとの受信レベルと '
+        'BER を測定できます。また TV 視聴の開始に失敗したときは、'
+        '到達性・B-CAS・チューナーの競合を確認し、必要に応じて'
+        'そのチャンネルの受信レベルを測って原因の見当を表示します。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
