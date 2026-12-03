@@ -37,6 +37,15 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、セリフの語尾を設定で自由に変更できるようにしました'
         '(語尾の設定は、ナスカを出現させると設定画面に現れます)。',
   ),
+  FeatureCredit(
+    name: '再生イベントログ (常時記録のリングログ)',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '再生の開始・完了・中断・再接続などの節目を、直近400件・64KB の'
+        'リング形式で常時記録します。デバッグモードがオフでも残るため、'
+        '不具合の報告時に再生の経緯を一緒に送れます。保存先は診断ログと'
+        '同じフォルダで、共有や書き出しの経路も診断ログと共通です。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

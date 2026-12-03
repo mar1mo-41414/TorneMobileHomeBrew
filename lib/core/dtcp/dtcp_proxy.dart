@@ -50,6 +50,15 @@ import '../errors.dart';
 import 'ake.dart';
 import 'pcp.dart';
 
+/// Sink for the always-on playback event ring (fork import):
+/// receives the proxy's session milestones — reconnects, the
+/// declared real end of a recording, stream ends — as safe
+/// facts only (names, counts, durations; never URLs or keys).
+typedef ProxyEventSink = void Function(
+  String event, [
+  Map<String, Object?> fields,
+]);
+
 /// The source's answer to a time-seek content request (plan 61):
 /// the open response plus the mapping the source declared in its
 /// `TimeSeekRange.dlna.org` response header.
@@ -346,6 +355,7 @@ class DtcpProxy {
     bool autoReconnect = false,
     Future<void> Function()? onReauthenticate,
     List<Duration> reconnectBackoff = defaultReconnectBackoff,
+    ProxyEventSink? eventLog,
   }) : _window = _WindowCache(
          capBytes: windowCapBytesOverride ?? windowCapBytes,
        ),
@@ -361,7 +371,9 @@ class DtcpProxy {
        // ignore: prefer_initializing_formals
        _onReauthenticate = onReauthenticate,
        // ignore: prefer_initializing_formals
-       _reconnectBackoff = reconnectBackoff;
+       _reconnectBackoff = reconnectBackoff,
+       // ignore: prefer_initializing_formals
+       _eventLog = eventLog;
 
   final HttpServer _server;
 
@@ -392,6 +404,9 @@ class DtcpProxy {
 
   /// The backoff ladder for reconnect attempts (plan 129).
   final List<Duration> _reconnectBackoff;
+
+  /// The playback event ring sink (fork import), when wired.
+  final ProxyEventSink? _eventLog;
 
   /// Total plaintext size in bytes (recorded content only).
   final int? _totalBytes;
@@ -525,6 +540,7 @@ class DtcpProxy {
     bool autoReconnect = false,
     Future<void> Function()? onReauthenticate,
     List<Duration> reconnectBackoff = defaultReconnectBackoff,
+    ProxyEventSink? eventLog,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final proxy = DtcpProxy._(
@@ -542,6 +558,7 @@ class DtcpProxy {
       autoReconnect: autoReconnect,
       onReauthenticate: onReauthenticate,
       reconnectBackoff: reconnectBackoff,
+      eventLog: eventLog,
     );
     server.listen(proxy._handle);
     diag(
@@ -790,6 +807,11 @@ class DtcpProxy {
       if (attemptError == null && !unexpectedEof) {
         _queue.close();
         logEnd('the upstream ended the stream');
+        _eventLog?.call('stream_end', {
+          'kind': _isLive ? 'live' : 'recorded',
+          'plainBytes': plainBytes,
+          'ms': stopwatch.elapsedMilliseconds,
+        });
         return;
       }
       // A live drop: back off, drop the fetcher's pooled
@@ -803,6 +825,12 @@ class DtcpProxy {
         '(${attemptError ?? 'the stream ended'}); reconnect '
         'attempt $consecutiveErrors after ${delay.inMilliseconds} ms',
       );
+      _eventLog?.call('reconnect', {
+        'kind': 'live',
+        'attempt': consecutiveErrors,
+        'delayMs': delay.inMilliseconds,
+        'plainBytes': plainBytes,
+      });
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       if (_stopRequested || _downstreamGone) {
         _queue.close();
@@ -1433,6 +1461,12 @@ class DtcpProxy {
                 '$pos after ${delay.inMilliseconds} ms (attempt '
                 '$consecutiveReconnectErrors, err=$lastError)',
               );
+              _eventLog?.call('reconnect', {
+                'kind': 'recorded',
+                'attempt': consecutiveReconnectErrors,
+                'delayMs': delay.inMilliseconds,
+                'byte': pos,
+              });
               if (delay > Duration.zero) {
                 await Future<void>.delayed(delay);
               }
@@ -1530,6 +1564,10 @@ class DtcpProxy {
                 'at byte ${_window.end} of $total; treating it '
                 'as the end of the content',
               );
+              _eventLog?.call('eof_declared', {
+                'byte': _window.end,
+                'total': total,
+              });
               break;
             }
           }

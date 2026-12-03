@@ -193,6 +193,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../app/mpv_compat.dart';
 import '../app/variant.dart';
+import '../app/playback_event_log.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
 import 'player_cache_policy.dart';
@@ -459,6 +460,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// teardown (see player_teardown_policy).
   late final DiagLog _diag;
 
+  /// The always-on playback event ring (fork import), captured
+  /// in [initState] like [_diag]: the screen's milestones —
+  /// opens, completions, interruptions, errors — are recorded
+  /// even while debug mode is off. Null when the app has no
+  /// store directory (tests / headless contexts).
+  late final PlaybackEventRingLog? _eventLog;
+
+  void _ring(String event, [Map<String, Object?> fields = const {}]) {
+    _eventLog?.record(event, fields);
+  }
+
   /// The session currently playing: [PlayerScreen.session]
   /// at the first open, and the zap target's own session
   /// after a channel switch (see _zapTo). Leaving the
@@ -489,6 +501,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void initState() {
     super.initState();
     _diag = ref.read(diagLogProvider);
+    _eventLog = ref.read(playbackEventLogProvider);
     _tvVariant = ref.read(appVariantProvider).isTv;
     _session = widget.session;
     _zapIndex = widget.zapIndex;
@@ -586,6 +599,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _player.stream.completed.listen((completed) {
         _diag(DiagCategory.playback, 'player: completed=$completed');
         _completed = completed;
+        if (completed) {
+          _ring('completed', {
+            'live': widget.live,
+            'positionSec': _lastPosition.inSeconds,
+          });
+        }
       }),
     );
     _subscriptions.add(
@@ -667,6 +686,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
         _wakelockSession.setPlaying(false);
         _watchdog?.cancel();
+        _ring('player_error', {'live': widget.live, 'started': _playing});
         if (!mounted) return;
         if (_playing) {
           // The failure arrived after playback had started
@@ -695,6 +715,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: no playback within ${startTimeout.inSeconds} seconds; '
       'showing a timeout error',
     );
+    _ring('start_timeout', {'timeoutSec': startTimeout.inSeconds});
     setState(
       () => _error =
           '再生が開始できませんでした (${startTimeout.inSeconds} 秒以内に'
@@ -733,6 +754,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: playback did not recover; showing the '
       'interruption notice (plan 80)',
     );
+    _ring('interrupted', {'positionSec': _lastPosition.inSeconds});
     setState(() => _interrupted = true);
   }
 
@@ -970,6 +992,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: playback rate -> ${playbackSpeedLabel(rate)} '
       '(user selection)',
     );
+    _ring('rate', {'rate': rate});
     try {
       await _player.setRate(rate);
     } catch (e) {
@@ -1270,6 +1293,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       await _player.open(Media(_session.mediaUri.toString(), start: start));
       _diag(DiagCategory.playback, 'player: open completed');
+      _ring('open', {'live': widget.live, 'startSec': start?.inSeconds ?? 0});
       await _logDecodeStatus();
       await _applySubtitleSelection();
       _opening = false;
