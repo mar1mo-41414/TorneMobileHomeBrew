@@ -26,7 +26,7 @@ class FakeAppIconSwitcher implements AppIconSwitcher {
   FakeAppIconSwitcher({this.supported = true, this.applyResult = true});
 
   final bool supported;
-  final bool applyResult;
+  bool applyResult;
   final List<AppIconChoice> applied = [];
 
   @override
@@ -93,6 +93,59 @@ void main() {
       container.read(appIconChoiceProvider);
       await flush();
       expect(container.read(appIconChoiceProvider), AppIconChoice.illustration);
+    });
+
+    test('a refused switch rolls the choice back', () async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher(applyResult: false);
+      final container = containerWith(store, switcher);
+
+      final applied = await container
+          .read(appIconChoiceProvider.notifier)
+          .set(AppIconChoice.legacy);
+      expect(applied, isFalse);
+      expect(switcher.applied, [AppIconChoice.legacy]);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.newIcon);
+      expect(await store.read(AppIconChoiceNotifier.storageKey), 'new');
+    });
+
+    test('a refused switch rolls back to the choice in force', () async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher();
+      final container = containerWith(store, switcher);
+      expect(
+        await container
+            .read(appIconChoiceProvider.notifier)
+            .set(AppIconChoice.illustration),
+        isTrue,
+      );
+      switcher.applyResult = false;
+      final applied = await container
+          .read(appIconChoiceProvider.notifier)
+          .set(AppIconChoice.legacy);
+      expect(applied, isFalse);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.illustration);
+      expect(
+        await store.read(AppIconChoiceNotifier.storageKey),
+        'illustration',
+      );
+    });
+
+    test('an unsupported platform records the choice as before', () async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher(
+        supported: false,
+        applyResult: false,
+      );
+      final container = containerWith(store, switcher);
+      final applied = await container
+          .read(appIconChoiceProvider.notifier)
+          .set(AppIconChoice.legacy);
+      // Nothing was applied, but with no switch there is no
+      // failure to roll back from: the choice stays recorded.
+      expect(applied, isFalse);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.legacy);
+      expect(await store.read(AppIconChoiceNotifier.storageKey), 'legacy');
     });
   });
 
@@ -177,6 +230,40 @@ void main() {
       expect(container.read(appIconChoiceProvider), AppIconChoice.legacy);
       expect(await store.read(AppIconChoiceNotifier.storageKey), 'legacy');
       expect(switcher.applied, [AppIconChoice.legacy]);
+    });
+
+    testWidgets('a refused switch keeps the check on the current icon', (
+      tester,
+    ) async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher(applyResult: false);
+      final container = containerWith(store, switcher);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: AppIconScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text(AppIconChoice.legacy.label));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('アイコンを変更できませんでした'), findsOneWidget);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.newIcon);
+      expect(await store.read(AppIconChoiceNotifier.storageKey), 'new');
+      final checkedTile = find.ancestor(
+        of: find.byIcon(Icons.check),
+        matching: find.byType(ListTile),
+      );
+      expect(checkedTile, findsOneWidget);
+      expect(
+        find.descendant(
+          of: checkedTile,
+          matching: find.text(AppIconChoice.newIcon.label),
+        ),
+        findsOneWidget,
+      );
     });
   });
 

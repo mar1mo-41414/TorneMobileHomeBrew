@@ -793,11 +793,27 @@ class AppIconChoiceNotifier extends Notifier<AppIconChoice> {
   /// Persists [choice] and applies it through the platform
   /// switch; returns whether the platform took it (false on
   /// the desktop platforms, which have no switch to take it).
+  ///
+  /// When the platform has a switch but refuses the change —
+  /// the alternate-icon call can be rejected, e.g. under
+  /// LiveContainer (plan 181) — the recorded choice rolls back
+  /// to the one in force before the attempt, so the settings
+  /// screen keeps showing the icon actually in use. On a
+  /// platform with no switch nothing can fail: the choice is
+  /// recorded as before.
   Future<bool> set(AppIconChoice choice) async {
     _dirty = true;
+    final previous = state;
     state = choice;
-    await ref.read(keyValueStoreProvider).write(storageKey, choice.id);
-    return ref.read(appIconSwitcherProvider).apply(choice);
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(storageKey, choice.id);
+    final switcher = ref.read(appIconSwitcherProvider);
+    final applied = await switcher.apply(choice);
+    if (!applied && switcher.isSupported) {
+      state = previous;
+      await store.write(storageKey, previous.id);
+    }
+    return applied;
   }
 }
 
