@@ -58,6 +58,9 @@
 /// lagged, which made the recording look unrecorded.
 library;
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -71,6 +74,7 @@ import 'format.dart';
 import 'playback_launcher.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
+import 'title_selection_policy.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -205,6 +209,141 @@ Future<void> deleteRecordedTitle({
   if (!context.mounted) return;
   showSnack(context, '削除しました');
   onDeleted?.call();
+}
+
+/// Deletes several recorded titles in one flow (adopted
+/// from nullpon19's fork): a confirmation that names its
+/// targets (see bulkDeleteConfirmMessage in
+/// title_selection_policy.dart), a progress dialog while
+/// the deletions run one by one, and a closing report.
+///
+/// The deletions are sequential and independent: one
+/// title's failure never stops the rest, and the report
+/// names every title that was not deleted and why —
+/// including [skipped], the titles the caller resolved
+/// out of the targets because they stopped being
+/// deletable (protected after selection, say) before the
+/// flow started. The list and the counts refresh once at
+/// the end, not per title.
+Future<void> deleteRecordedTitlesBulk({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RegisteredNasne reg,
+  required List<RecordedTitle> targets,
+  List<RecordedTitle> skipped = const [],
+}) async {
+  if (targets.isEmpty && skipped.isEmpty) return;
+  if (targets.isNotEmpty) {
+    final confirmed = await confirmDialog(
+      context,
+      title: '複数タイトルを削除',
+      message: bulkDeleteConfirmMessage(targets),
+      confirmLabel: '削除',
+    );
+    if (!confirmed || !context.mounted) return;
+  }
+  final failures = <(RecordedTitle, String)>[
+    for (final title in skipped)
+      (title, titleBulkDeleteExclusionReason(title) ?? '対象外のため削除しませんでした'),
+  ];
+  var deleted = 0;
+  if (targets.isNotEmpty) {
+    final progress = ValueNotifier<int>(0);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _BulkDeleteProgressDialog(
+          progress: progress,
+          total: targets.length,
+        ),
+      ),
+    );
+    final titles = ref.read(deviceServicesProvider(reg)).titles;
+    for (final title in targets) {
+      try {
+        await titles.deleteTitle(title.id);
+        deleted++;
+      } on NasneError catch (e) {
+        // Error 877 is the unit protecting the title
+        // (protected after it was selected): the closing
+        // list refresh re-syncs, and the report says so,
+        // like the single deletion does.
+        failures.add((
+          title,
+          e.code == '877'
+              ? 'このタイトルは保護されているため削除できませんでした'
+              : userMessageForError(e),
+        ));
+      } catch (e) {
+        failures.add((title, '削除できませんでした'));
+      }
+      progress.value = deleted + failures.length - skipped.length;
+    }
+    if (context.mounted) Navigator.of(context).pop();
+    progress.dispose();
+  }
+  ref.invalidate(titlesProvider(reg));
+  ref.invalidate(titleCountsProvider(reg));
+  if (!context.mounted) return;
+  if (failures.isEmpty) {
+    showSnack(context, '$deleted 件を削除しました');
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('一括削除の結果'),
+      content: SingleChildScrollView(
+        child: Text(
+          [
+            '$deleted 件を削除しました。',
+            '削除できなかったタイトル:',
+            for (final (title, reason) in failures) '・${title.title}\n　$reason',
+          ].join('\n'),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The progress dialog of a bulk deletion: how many of
+/// the targets are settled, with a linear indicator.
+/// Non-dismissible — the deletions behind it are already
+/// committed one by one, and there is no cancel that
+/// could give a deleted title back.
+class _BulkDeleteProgressDialog extends StatelessWidget {
+  const _BulkDeleteProgressDialog({
+    required this.progress,
+    required this.total,
+  });
+
+  final ValueListenable<int> progress;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('削除しています'),
+      content: ValueListenableBuilder<int>(
+        valueListenable: progress,
+        builder: (context, done, _) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            LinearProgressIndicator(value: total == 0 ? null : done / total),
+            const SizedBox(height: 12),
+            Text('$done / $total 件'),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// The protection toggle flow (plan 98), driven by the title
@@ -366,10 +505,150 @@ class _TitleListState extends ConsumerState<_TitleList> {
   String? _genre;
   bool _unwatchedOnly = false;
 
+  /// Multi-selection for a bulk deletion (see
+  /// title_selection_policy.dart): while [_selecting] the
+  /// rows carry checkboxes instead of thumbnails and a
+  /// tap toggles the title's membership in [_selectedIds]
+  /// instead of opening its detail.
+  bool _selecting = false;
+  final Set<String> _selectedIds = {};
+
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  /// The quick menu of one title (adopted from nullpon19's
+  /// fork): opened by a long press or a right click on the
+  /// row. Before this the long press deleted directly
+  /// (plan 86.3); the menu keeps that deletion one tap
+  /// further in, next to the protection toggle it relates
+  /// to and the way into multi-selection.
+  Future<void> _showTitleQuickMenu(RecordedTitle title) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('削除'),
+              onTap: () => Navigator.of(sheetContext).pop('delete'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist),
+              title: const Text('複数選択して一括削除'),
+              onTap: () => Navigator.of(sheetContext).pop('select'),
+            ),
+            ListTile(
+              leading: Icon(
+                title.protectFlag ? Icons.lock_open : Icons.lock_outline,
+              ),
+              title: Text(title.protectFlag ? '保護を解除' : '保護する'),
+              onTap: () => Navigator.of(sheetContext).pop('protect'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'delete':
+        await deleteRecordedTitle(
+          context: context,
+          ref: ref,
+          reg: widget.reg,
+          title: title,
+        );
+      case 'select':
+        _enterSelection(title);
+      case 'protect':
+        await setRecordedTitleProtection(
+          context: context,
+          ref: ref,
+          reg: widget.reg,
+          title: title,
+          protect: !title.protectFlag,
+        );
+    }
+  }
+
+  /// Enters multi-selection, with [first] already
+  /// selected when it may be deleted. A first title that
+  /// is excluded (protected / recording) still opens the
+  /// mode — the viewer picked the entry — and is told why
+  /// that title is not among the selected.
+  void _enterSelection(RecordedTitle first) {
+    setState(() {
+      _selecting = true;
+      if (titleBulkDeletable(first)) _selectedIds.add(first.id);
+    });
+    final reason = titleBulkDeleteExclusionReason(first);
+    if (reason != null) showSnack(context, reason);
+  }
+
+  void _exitSelection() {
+    setState(() {
+      _selecting = false;
+      _selectedIds.clear();
+    });
+  }
+
+  /// Toggles one title's membership. An excluded title
+  /// (protected / recording) never joins; the tap answers
+  /// with the reason instead of a silent no-op.
+  void _toggleSelection(RecordedTitle title) {
+    if (!titleBulkDeletable(title)) {
+      final reason = titleBulkDeleteExclusionReason(title);
+      if (reason != null) showSnack(context, reason);
+      return;
+    }
+    setState(() {
+      if (!_selectedIds.remove(title.id)) _selectedIds.add(title.id);
+    });
+  }
+
+  /// Selects every deletable title in the current view
+  /// (the filter and sort in force): "all" means all of
+  /// what the viewer is looking at, never the whole
+  /// library behind a filter.
+  void _selectAllInView(List<RecordedTitle> view) {
+    setState(() {
+      _selectedIds.addAll(view.where(titleBulkDeletable).map((t) => t.id));
+    });
+  }
+
+  /// Runs the bulk deletion of the selected titles,
+  /// resolved against the latest loaded stage: a title
+  /// that left the list, or was protected after it was
+  /// selected, is not deleted — it is reported with the
+  /// failures instead. The flow itself lives in
+  /// [deleteRecordedTitlesBulk]; this wrapper only hands
+  /// it the resolved targets and leaves selection mode
+  /// when it settles.
+  Future<void> _deleteSelected(List<RecordedTitle> loaded) async {
+    final byId = {for (final t in loaded) t.id: t};
+    final targets = <RecordedTitle>[];
+    final skipped = <RecordedTitle>[];
+    for (final id in _selectedIds) {
+      final title = byId[id];
+      if (title == null) continue;
+      if (titleBulkDeletable(title)) {
+        targets.add(title);
+      } else {
+        skipped.add(title);
+      }
+    }
+    await deleteRecordedTitlesBulk(
+      context: context,
+      ref: ref,
+      reg: widget.reg,
+      targets: targets,
+      skipped: skipped,
+    );
+    if (mounted) _exitSelection();
   }
 
   void _clearFilters() {
@@ -419,9 +698,14 @@ class _TitleListState extends ConsumerState<_TitleList> {
       genre: genre,
       unwatchedOnly: _unwatchedOnly,
     );
-    final filteredCount = filter.isActive
-        ? applyTitleListView(allTitles, filter: filter, sort: _sort).length
-        : null;
+    // The view in force (filter + sort applied): the list
+    // body renders it, and the selection bar's "select all"
+    // and the bulk deletion's target resolution read the
+    // same one.
+    final view = snapshot == null
+        ? const <RecordedTitle>[]
+        : applyTitleListView(allTitles, filter: filter, sort: _sort);
+    final filteredCount = filter.isActive ? view.length : null;
     return Column(
       children: [
         if (counts != null)
@@ -524,6 +808,34 @@ class _TitleListState extends ConsumerState<_TitleList> {
             ),
           ),
         ),
+        // The multi-selection bar (title_selection_policy):
+        // while selecting, it replaces nothing — it sits
+        // between the filters and the list, naming the
+        // count and carrying the way out and the deletion.
+        if (_selecting)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Row(
+              children: [
+                Text('${_selectedIds.length} 件を選択中'),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => _selectAllInView(view),
+                  child: const Text('表示中を全選択'),
+                ),
+                TextButton(
+                  onPressed: _exitSelection,
+                  child: const Text('キャンセル'),
+                ),
+                FilledButton(
+                  onPressed: _selectedIds.isEmpty
+                      ? null
+                      : () => _deleteSelected(allTitles),
+                  child: const Text('削除'),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: loadFailed
               ? Padding(
@@ -541,6 +853,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
               : _titleListBody(
                   reg: reg,
                   list: snapshot.titles,
+                  view: view,
                   stillLoading: stillLoading,
                   filter: filter,
                 ),
@@ -557,6 +870,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
   Widget _titleListBody({
     required RegisteredNasne reg,
     required List<RecordedTitle> list,
+    required List<RecordedTitle> view,
     required bool stillLoading,
     required TitleListFilter filter,
   }) {
@@ -566,7 +880,6 @@ class _TitleListState extends ConsumerState<_TitleList> {
       }
       return const Center(child: Text('録画済みのタイトルはありません'));
     }
-    final view = applyTitleListView(list, filter: filter, sort: _sort);
     if (view.isEmpty) {
       if (stillLoading) {
         return const Center(child: Text('読み込み中…'));
@@ -600,9 +913,22 @@ class _TitleListState extends ConsumerState<_TitleList> {
           itemCount: view.length,
           itemBuilder: (context, i) {
             final t = view[i];
-            return ListTile(
-              selected: t.id == widget.selectedId,
-              leading: _TitleLeading(reg: reg, title: t),
+            final tile = ListTile(
+              // While selecting, the leading slot carries
+              // the checkbox instead of the thumbnail, and
+              // the row reads as selected by the checkbox
+              // state, not by the detail pane's selection.
+              selected: _selecting
+                  ? _selectedIds.contains(t.id)
+                  : t.id == widget.selectedId,
+              leading: _selecting
+                  ? Checkbox(
+                      value: _selectedIds.contains(t.id),
+                      onChanged: titleBulkDeletable(t)
+                          ? (_) => _toggleSelection(t)
+                          : null,
+                    )
+                  : _TitleLeading(reg: reg, title: t),
               title: BroadcastTitleRow(title: t.title),
               subtitle: Text(
                 '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
@@ -625,13 +951,19 @@ class _TitleListState extends ConsumerState<_TitleList> {
                     ),
                 ],
               ),
-              onTap: () => widget.onSelect(t, twoPane),
-              onLongPress: () => deleteRecordedTitle(
-                context: context,
-                ref: ref,
-                reg: reg,
-                title: t,
-              ),
+              onTap: _selecting
+                  ? () => _toggleSelection(t)
+                  : () => widget.onSelect(t, twoPane),
+              onLongPress: _selecting ? null : () => _showTitleQuickMenu(t),
+            );
+            // A right click opens the same quick menu as
+            // the long press (desktop use); the detector
+            // only listens for the secondary button, so
+            // the tile's own gestures are untouched.
+            if (_selecting) return tile;
+            return GestureDetector(
+              onSecondaryTap: () => _showTitleQuickMenu(t),
+              child: tile,
             );
           },
         );

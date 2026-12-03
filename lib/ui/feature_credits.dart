@@ -53,6 +53,16 @@ const List<FeatureCredit> featureCredits = [
         '分離して表示し、[新] [終] [初] はタイトル先頭の色付きチップにしました。'
         '番組表・番組検索・録画済み一覧と詳細・TV 視聴の詳細で表示します。',
   ),
+  FeatureCredit(
+    name: '録画済みクイックメニューと一括削除',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '録画済み一覧の長押し (右クリック) でクイックメニューを開き、'
+        '削除・保護の切り替えに加えて、複数のタイトルを選んで'
+        'まとめて削除できます。保護中・録画中のタイトルは'
+        '一括削除の対象外で、確認ダイアログは対象のタイトルを'
+        '名前で明示します。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
