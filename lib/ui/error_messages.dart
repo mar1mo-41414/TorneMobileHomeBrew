@@ -13,8 +13,21 @@ library;
 
 import '../core/core.dart';
 
+/// True when [error] indicates the unit's tuner is currently
+/// busy (HTTP 511 from the DTCP live stream endpoint, plan
+/// 175): another viewing or a recording holds the tuner, so
+/// the answer is not a failure of the request but a matter of
+/// timing — the viewer can act on it once they know.
+bool isTunerBusyError(Object error) =>
+    error is NasneError &&
+    error.messageKey == 'error.http' &&
+    error.code == '511';
+
 /// A user-facing explanation for [error] (usually a [NasneError]).
 String userMessageForError(Object error) {
+  if (isTunerBusyError(error)) {
+    return 'nasne のチューナーが現在使用中です。';
+  }
   if (error is NasneError) {
     return switch (error.messageKey) {
       'error.unreachable' => 'nasne に接続できませんでした。電源とネットワークを確認してください。',
@@ -40,6 +53,9 @@ String userMessageForError(Object error) {
 /// useful can be added — the explanation already says what to
 /// check, or the failure is not one a viewer can act on.
 String? errorNextStepForError(Object error) {
+  if (isTunerBusyError(error)) {
+    return '他の視聴や録画が終わると再生できます。少し待ってからもう一度お試しください。';
+  }
   if (error is NasneError) {
     return switch (error.messageKey) {
       'error.unreachable' =>

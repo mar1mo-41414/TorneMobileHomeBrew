@@ -577,6 +577,11 @@ class DtcpProxy {
   /// 5xx, 408, the 512 busy refusal the open path already
   /// retries (plan 80), and 401/403, which pair with the
   /// forced re-authentication in [_shouldReauthenticate].
+  /// 511 joins the set on the same terms (plan 175): it is
+  /// the live endpoint's tuner-busy answer — the tuner is
+  /// held by another viewing or a recording — and the tuner
+  /// frees up on its own, so asking again after a backoff can
+  /// succeed where the first ask could not.
   /// Everything else — a refusal the device committed to
   /// (404/406/416 and the other 4xx), a parse or validation
   /// failure — cannot be fixed by asking again and surfaces
@@ -593,6 +598,7 @@ class DtcpProxy {
           '502',
           '503',
           '504',
+          '511',
           '512',
         }.contains(error.code);
       }
@@ -610,7 +616,9 @@ class DtcpProxy {
 
   /// Whether a reconnect attempt should first force a fresh
   /// AKE authentication (plan 129): the failure itself names
-  /// authentication or server state (401/403/500/503/512), or
+  /// authentication or server state (401/403/500/503/512, and
+  /// 511 since plan 175 — a tuner-busy refusal surfacing
+  /// mid-reconnect rides the same possibly-stale session), or
   /// failures are repeating — the second consecutive failure
   /// re-authenticates even when each looked purely network,
   /// because after a long outage the source-side session is
@@ -618,7 +626,14 @@ class DtcpProxy {
   static bool _shouldReauthenticate(Object? error, int consecutiveErrors) {
     if (consecutiveErrors >= 2) return true;
     if (error is NasneError && error.category == NasneErrorCategory.http) {
-      return const {'401', '403', '500', '503', '512'}.contains(error.code);
+      return const {
+        '401',
+        '403',
+        '500',
+        '503',
+        '511',
+        '512',
+      }.contains(error.code);
     }
     return false;
   }

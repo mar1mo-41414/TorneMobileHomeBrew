@@ -387,6 +387,76 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
+    test('a tuner-busy refusal (511) is recovered like a 503: the '
+        'player receives both packets over one connection, with '
+        'one re-authentication (plan 175)', () async {
+      final plainA = pattern(64 * 1024, 21);
+      final plainB = pattern(64 * 1024, 99);
+      final wireA = buildPcpPacket(
+        exchangeKey: exchangeKey,
+        label: label,
+        encryptionMode: encryptionMode,
+        nonce: nonce,
+        plaintext: plainA,
+      );
+      final wireB = buildPcpPacket(
+        exchangeKey: exchangeKey,
+        label: label,
+        encryptionMode: encryptionMode,
+        nonce: nonce,
+        plaintext: plainB,
+      );
+      final servedKinds = <String>[];
+      final source = ScriptedLiveSource((request, attempt) async {
+        if (attempt == 2) {
+          servedKinds.add('511');
+          request.response.statusCode = 511;
+          await request.response.close();
+          return;
+        }
+        servedKinds.add('packet');
+        await serveWire(request, attempt == 1 ? wireA : wireB);
+      });
+      await source.start();
+      var reauthCount = 0;
+      final fetcher = DtcpMediaFetcher();
+      final proxy = await DtcpProxy.start(
+        contentUrl: source.url,
+        keyForLabel: (_) async => exchangeKey,
+        fetcher: fetcher,
+        isLive: true,
+        autoReconnect: true,
+        onReauthenticate: () async {
+          reauthCount++;
+        },
+        reconnectBackoff: testBackoff,
+      );
+      final client = HttpClient();
+      try {
+        final request = await client.getUrl(proxy.uri);
+        final response = await request.close();
+        final received = await readExactly(
+          response,
+          plainA.length + plainB.length,
+        );
+        expect(received.length, plainA.length + plainB.length);
+        expect(received, Uint8List.fromList([...plainA, ...plainB]));
+        expect(servedKinds.take(3), ['packet', '511', 'packet']);
+        expect(
+          reauthCount,
+          1,
+          reason:
+              'the 511 attempt is preceded by exactly one '
+              'forced re-authentication',
+        );
+      } finally {
+        client.close(force: true);
+        await proxy.stop();
+        fetcher.close();
+        await source.stop();
+      }
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
     test(
       'a committed refusal (404) surfaces instead of reconnecting',
       () async {
