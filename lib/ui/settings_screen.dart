@@ -20,6 +20,7 @@ import '../app/store_directory.dart';
 import '../core/core.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
+import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
@@ -215,6 +216,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(showSubchannelsProvider.notifier).set(value),
           ),
+          const EpgReservedStyleSetting(),
           ListTile(
             title: const Text('見ないジャンル'),
             subtitle: const Text('選んだジャンルの番組は番組表で空白表示になります'),
@@ -734,6 +736,76 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The reserved-programme display style choice for the
+/// programme guide (see epg_reserved_style.dart for the
+/// styles). The tile shows the style in force; tapping
+/// opens the picker dialog. The guide reads the value as
+/// it builds, so a change applies at once — no "from the
+/// next start" caveat like the playback settings carry.
+class EpgReservedStyleSetting extends ConsumerWidget {
+  const EpgReservedStyleSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final style = ref.watch(epgReservedStyleProvider);
+    return ListTile(
+      title: const Text('予約済み番組の表示'),
+      subtitle: Text('番組表で予約済みの番組につける印です (現在: ${style.shortLabel})'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _pickStyle(context, ref, style),
+    );
+  }
+
+  Future<void> _pickStyle(
+    BuildContext context,
+    WidgetRef ref,
+    EpgReservedStyle current,
+  ) async {
+    final picked = await showDialog<EpgReservedStyle>(
+      context: context,
+      builder: (context) {
+        // TV: the style in force takes focus as the dialog
+        // opens, so the D-pad starts inside the dialog
+        // (plan 134, as the decode-mode picker does).
+        final tv = isTvVariant(context);
+        return AlertDialog(
+          title: const Text('予約済み番組の表示'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: EpgReservedStyle.values.length,
+              itemBuilder: (context, index) {
+                final style = EpgReservedStyle.values[index];
+                return ListTile(
+                  autofocus: tv && style == current,
+                  leading: Icon(
+                    style == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(style.shortLabel),
+                  subtitle: Text(style.description),
+                  onTap: () => Navigator.pop(context, style),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(epgReservedStyleProvider.notifier).set(picked);
     }
   }
 }

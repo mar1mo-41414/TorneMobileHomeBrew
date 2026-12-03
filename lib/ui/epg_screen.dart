@@ -26,6 +26,7 @@ import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
 import 'epg_genre.dart';
 import 'epg_reserved.dart';
+import 'epg_reserved_style.dart';
 import 'epg_search_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -509,6 +510,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             data: (guide) => _GuideView(
               reg: reg,
               reservedIndex: reservedIndex,
+              reservedStyle: ref.watch(epgReservedStyleProvider),
               guide: guideWithSubchannelSetting(
                 guide,
                 ref.watch(showSubchannelsProvider),
@@ -545,6 +547,7 @@ class _GuideView extends StatelessWidget {
   const _GuideView({
     required this.reg,
     required this.reservedIndex,
+    required this.reservedStyle,
     required this.guide,
     required this.hiddenGenres,
     required this.onWatchEvent,
@@ -563,6 +566,10 @@ class _GuideView extends StatelessWidget {
 
   /// Which events already have a reservation (plan 120).
   final EpgReservedIndex reservedIndex;
+
+  /// How a reserved event's tile is marked (the viewer's
+  /// style choice, epg_reserved_style.dart).
+  final EpgReservedStyle reservedStyle;
   final EpgGuide guide;
 
   /// Genres the viewer marked as not watched (plan 95):
@@ -661,6 +668,7 @@ class _GuideView extends StatelessWidget {
                           child: _DayGrid(
                             reg: reg,
                             reservedIndex: reservedIndex,
+                            reservedStyle: reservedStyle,
                             services: guide.services,
                             hiddenGenres: hiddenGenres,
                             onWatchEvent: onWatchEvent,
@@ -805,6 +813,7 @@ class _DayGrid extends StatelessWidget {
   const _DayGrid({
     required this.reg,
     required this.reservedIndex,
+    required this.reservedStyle,
     required this.services,
     required this.hiddenGenres,
     required this.onWatchEvent,
@@ -816,6 +825,7 @@ class _DayGrid extends StatelessWidget {
 
   final RegisteredNasne reg;
   final EpgReservedIndex reservedIndex;
+  final EpgReservedStyle reservedStyle;
   final List<EpgServiceGuide> services;
   final Set<int> hiddenGenres;
   final void Function(Channel channel) onWatchEvent;
@@ -881,6 +891,7 @@ class _DayGrid extends StatelessWidget {
                               services[i].channel,
                               event,
                             ),
+                            reservedStyle: reservedStyle,
                             reservedSchedule: reservedIndex.scheduleFor(
                               services[i].channel,
                               event,
@@ -917,6 +928,7 @@ class _EventTile extends StatelessWidget {
     required this.dayStart,
     required this.suppressed,
     required this.reserved,
+    required this.reservedStyle,
     required this.reservedSchedule,
     required this.onDeleteReserved,
     required this.onWatch,
@@ -941,6 +953,12 @@ class _EventTile extends StatelessWidget {
   /// the genre.
   final bool reserved;
 
+  /// How the reservation is marked (the viewer's style
+  /// choice): the frame above, a full red fill, or the
+  /// frame with a corner dot (epg_reserved_style.dart).
+  /// Only a reserved tile is marked, under every style.
+  final EpgReservedStyle reservedStyle;
+
   /// The reservation covering this event, when there is
   /// one (plan 124): the detail dialog offers deleting it
   /// instead of a new reservation.
@@ -963,10 +981,17 @@ class _EventTile extends StatelessWidget {
     final height = math.max(10, (endMin - startMin) * _pxPerMinute - 1);
     final title = event.title;
     final timeText = formatTimeJst(event.start);
+    // The fill style paints the whole tile in the reserved
+    // red; its text turns white to stay readable on it.
+    // Every other style keeps the text colours below.
+    final filled = epgReservedFillsTile(reservedStyle, reserved);
     final timeStyle = theme.textTheme.labelSmall?.copyWith(
-      color: theme.colorScheme.primary,
+      color: filled ? Colors.white : theme.colorScheme.primary,
       fontWeight: FontWeight.bold,
     );
+    final titleStyle = filled
+        ? theme.textTheme.bodySmall?.copyWith(color: Colors.white)
+        : theme.textTheme.bodySmall;
     // Title lines that fit under the time line: the time line is
     // about 16px at the labelSmall size and a title line about
     // 17px, with 2px of vertical padding at each edge.
@@ -977,93 +1002,122 @@ class _EventTile extends StatelessWidget {
       right: 1,
       height: height.toDouble(),
       child: Container(
-        // The reserved frame (plan 120) is a foreground
-        // decoration: it paints over the tile's edge and
-        // leaves the genre tint inside untouched.
-        foregroundDecoration: epgReservedFrame(reserved),
-        child: Material(
-          // Tiles are tinted by the event's genre (plan 86,
-          // plan 85 item 10); events without a known genre
-          // keep the neutral colour they have always had.
-          // A suppressed genre (plan 95) paints the plain
-          // surface instead, with no text below.
-          color: suppressed
-              ? theme.colorScheme.surface
-              : epgGenreTileColor(
-                  genreLevel1: event.genreLevel1,
-                  surface: theme.colorScheme.surface,
-                  fallback: theme.colorScheme.surfaceContainerHighest,
-                ),
-          borderRadius: BorderRadius.circular(3),
-          // Tiles too short for their text must not paint outside
-          // their box: spilled glyphs used to bleed into the tile
-          // below and get half-covered there (plan 22).
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(3),
-            onTap: () => showEpgEventDetail(
-              context,
-              reg: reg,
-              channel: channel,
-              channelName: channelName,
-              event: event,
-              onWatch: onWatch,
-              reservedSchedule: reservedSchedule,
-              onDeleteReserved: onDeleteReserved,
-            ),
-            child: suppressed
-                ? const SizedBox.expand()
-                : maxTitleLines >= 1
-                ? Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 2,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(timeText, style: timeStyle),
-                        if (title != null)
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: theme.textTheme.bodySmall,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: maxTitleLines.clamp(1, 4),
-                            ),
-                          ),
-                      ],
-                    ),
-                  )
-                : Padding(
-                    // Compact form for tiles too short for two lines:
-                    // time and title share one small line.
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text(
-                          timeText,
-                          style: timeStyle?.copyWith(fontSize: 10, height: 1.1),
-                        ),
-                        if (title != null) ...[
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontSize: 10,
-                                height: 1.1,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+        // The reserved marking (plan 120) is a foreground
+        // decoration under the frame styles: it paints over
+        // the tile's edge and leaves the genre tint inside
+        // untouched. The fill style instead paints the tile
+        // itself (the Material colour below), so it carries
+        // no foreground decoration.
+        foregroundDecoration: epgReservedForegroundDecoration(
+          reservedStyle,
+          reserved,
+        ),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Material(
+                // Tiles are tinted by the event's genre (plan 86,
+                // plan 85 item 10); events without a known genre
+                // keep the neutral colour they have always had.
+                // A suppressed genre (plan 95) paints the plain
+                // surface instead, with no text below. A reserved
+                // tile under the fill style paints in the
+                // reserved red instead of its tint.
+                color: suppressed
+                    ? theme.colorScheme.surface
+                    : filled
+                    ? epgReservedFrameColor
+                    : epgGenreTileColor(
+                        genreLevel1: event.genreLevel1,
+                        surface: theme.colorScheme.surface,
+                        fallback: theme.colorScheme.surfaceContainerHighest,
+                      ),
+                borderRadius: BorderRadius.circular(3),
+                // Tiles too short for their text must not paint outside
+                // their box: spilled glyphs used to bleed into the tile
+                // below and get half-covered there (plan 22).
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(3),
+                  onTap: () => showEpgEventDetail(
+                    context,
+                    reg: reg,
+                    channel: channel,
+                    channelName: channelName,
+                    event: event,
+                    onWatch: onWatch,
+                    reservedSchedule: reservedSchedule,
+                    onDeleteReserved: onDeleteReserved,
                   ),
-          ),
+                  child: suppressed
+                      ? const SizedBox.expand()
+                      : maxTitleLines >= 1
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(timeText, style: timeStyle),
+                              if (title != null)
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    style: titleStyle,
+                                    overflow: TextOverflow.ellipsis,
+                                    maxLines: maxTitleLines.clamp(1, 4),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Padding(
+                          // Compact form for tiles too short for two lines:
+                          // time and title share one small line.
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                timeText,
+                                style: timeStyle?.copyWith(
+                                  fontSize: 10,
+                                  height: 1.1,
+                                ),
+                              ),
+                              if (title != null) ...[
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    style: titleStyle?.copyWith(
+                                      fontSize: 10,
+                                      height: 1.1,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                ),
+              ),
+            ),
+            // The frame-with-dot style's second cue: a dot
+            // at the tile's top-right corner, inside the
+            // frame. Pointer-transparent — the tile's tap
+            // keeps the whole surface.
+            if (epgReservedShowsDot(reservedStyle, reserved))
+              const Positioned(
+                top: 3,
+                right: 3,
+                child: IgnorePointer(child: EpgReservedDot()),
+              ),
+          ],
         ),
       ),
     );

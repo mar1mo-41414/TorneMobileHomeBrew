@@ -37,6 +37,14 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、セリフの語尾を設定で自由に変更できるようにしました'
         '(語尾の設定は、ナスカを出現させると設定画面に現れます)。',
   ),
+  FeatureCredit(
+    name: '予約済み番組の表示スタイル選択',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '番組表で予約済みの番組につける印を、赤塗り / 赤枠 / 赤枠 + ドットから'
+        '選べるようにしました。設定 → 番組表の「予約済み番組の表示」から変更できます。'
+        '既定は従来どおりの赤枠です。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
+import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
@@ -212,6 +213,37 @@ class HiddenEpgGenresNotifier extends Notifier<Set<int>> {
 final hiddenEpgGenresProvider =
     NotifierProvider<HiddenEpgGenresNotifier, Set<int>>(
       HiddenEpgGenresNotifier.new,
+    );
+
+/// How the programme guide marks an event that already
+/// has a reservation (see ui/epg_reserved_style.dart for
+/// the styles). Nothing stored is the frame the guide has
+/// always painted (plan 120), so an install that never
+/// touches the setting is unchanged. The guide reads the
+/// value as it builds, so a change applies at once.
+class EpgReservedStyleNotifier extends Notifier<EpgReservedStyle> {
+  static const _key = 'epg_reserved_style';
+
+  @override
+  EpgReservedStyle build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (!ref.mounted) return;
+      state = parseEpgReservedStyle(value);
+    });
+    return EpgReservedStyle.frame;
+  }
+
+  Future<void> set(EpgReservedStyle style) async {
+    state = style;
+    await ref.read(keyValueStoreProvider).write(_key, style.name);
+  }
+}
+
+final epgReservedStyleProvider =
+    NotifierProvider<EpgReservedStyleNotifier, EpgReservedStyle>(
+      EpgReservedStyleNotifier.new,
     );
 
 /// The playback quality every viewing starts with (Discord

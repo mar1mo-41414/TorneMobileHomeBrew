@@ -29,6 +29,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/core.dart';
+import 'epg_reserved_style.dart';
 
 /// The colour of the frame painted around a reserved
 /// event's tile: a saturated red that stays legible over
@@ -72,6 +73,58 @@ BoxDecoration? epgReservedFrame(bool reserved) => reserved
         borderRadius: BorderRadius.circular(3),
       )
     : null;
+
+/// The foreground decoration a reserved tile carries
+/// under the viewer's chosen style (epg_reserved_style):
+/// the red frame for the frame and frame-with-dot styles,
+/// nothing for the fill style — the fill paints the tile
+/// itself instead of framing it. Null for an unreserved
+/// tile under every style.
+BoxDecoration? epgReservedForegroundDecoration(
+  EpgReservedStyle style,
+  bool reserved,
+) => switch (style) {
+  EpgReservedStyle.fill => null,
+  EpgReservedStyle.frame ||
+  EpgReservedStyle.frameDot => epgReservedFrame(reserved),
+};
+
+/// Whether the tile paints its whole surface in the
+/// reserved red under [style]: only the fill style does,
+/// and only for a reserved tile.
+bool epgReservedFillsTile(EpgReservedStyle style, bool reserved) =>
+    reserved && style == EpgReservedStyle.fill;
+
+/// Whether the tile carries the corner dot under
+/// [style]: only the frame-with-dot style does, and only
+/// for a reserved tile.
+bool epgReservedShowsDot(EpgReservedStyle style, bool reserved) =>
+    reserved && style == EpgReservedStyle.frameDot;
+
+/// The dot the frame-with-dot style adds at a reserved
+/// tile's top-right corner: the reserved red with a thin
+/// light outline, so it stays readable over every genre
+/// tint and over the frame it sits inside.
+class EpgReservedDot extends StatelessWidget {
+  const EpgReservedDot({super.key});
+
+  /// The dot's diameter: small against a tile, large
+  /// enough to read at grid scale.
+  static const double diameter = 9;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: diameter,
+      height: diameter,
+      decoration: BoxDecoration(
+        color: epgReservedFrameColor,
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white, width: 1.2),
+      ),
+    );
+  }
+}
 
 /// The set of guide events covered by a reservation
 /// list, as lookup keys for the guide grid.
