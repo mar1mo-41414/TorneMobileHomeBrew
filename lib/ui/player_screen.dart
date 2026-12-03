@@ -179,6 +179,19 @@
 /// or all decoding — off a hardware path that never
 /// produces a picture; it is applied before open, alongside
 /// the cache mode.
+///
+/// Plan 176: the Niconico Jikkyo comment overlay, adopted
+/// from nullpon19's fork. When the caller hands over the
+/// channel source (live) or the recording's broadcast
+/// window (recorded), the screen offers the overlay: a
+/// toggle and an adjustment dialog in the app bar, the
+/// danmaku layer over the picture, and a status strip
+/// naming the Jikkyo channel the comments come from. The
+/// comment path is wholly beside playback — its client,
+/// session and timers are the screen's own, every failure
+/// inside them is contained there, and leaving the screen
+/// stops them like everything else. Default off; see
+/// core/jikkyo/ and ui/jikkyo_policy.dart.
 library;
 
 import 'dart:async';
@@ -195,6 +208,9 @@ import '../app/mpv_compat.dart';
 import '../app/variant.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
+import 'jikkyo_momentum_graph.dart';
+import 'jikkyo_overlay.dart';
+import 'jikkyo_policy.dart';
 import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
@@ -216,7 +232,11 @@ import 'player_zap_policy.dart';
 /// is starting the new channel's session after stopping
 /// the old one (see PlaybackEngine.startLivePlayback).
 class PlayerZapTarget {
-  const PlayerZapTarget({required this.name, required this.start});
+  const PlayerZapTarget({
+    required this.name,
+    required this.start,
+    this.jikkyoSource,
+  });
 
   /// Display name: the channel's name, as the player's
   /// title for that channel.
@@ -224,6 +244,42 @@ class PlayerZapTarget {
 
   /// Starts this channel's playback session.
   final Future<PlaybackSession> Function() start;
+
+  /// The channel's Jikkyo source (plan 176), when the
+  /// caller can describe the channel for the comment
+  /// overlay's mapping. A switch to this target restarts
+  /// the comment session against it; null leaves the
+  /// switched-to channel without comments.
+  final JikkyoChannelSource? jikkyoSource;
+}
+
+/// How a Jikkyo channel match was reached, for the
+/// 「実況調整」 dialog (plan 176).
+String _jikkyoMatchSourceLabel(JikkyoMatchSource source) => switch (source) {
+  JikkyoMatchSource.manual => '手動設定',
+  JikkyoMatchSource.disabled => '手動無効',
+  JikkyoMatchSource.unmatched => '未一致',
+  _ => '自動判定',
+};
+
+/// The Jikkyo status strip's content (plan 176): the
+/// status line's text (null hides the strip), the
+/// programme-mismatch warning, and — for a recording —
+/// the momentum buckets with the play position's
+/// fraction. Carried by a ValueNotifier so the polling
+/// that maintains it never rebuilds the player screen.
+class _JikkyoStatus {
+  const _JikkyoStatus({
+    this.text,
+    this.mismatch = false,
+    this.buckets = const [],
+    this.posFraction = 0,
+  });
+
+  final String? text;
+  final bool mismatch;
+  final List<int> buckets;
+  final double posFraction;
 }
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -237,6 +293,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.loadChapters,
     this.zapTargets,
     this.zapIndex = 0,
+    this.jikkyoLive,
+    this.jikkyoRecorded,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -307,6 +365,21 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// Where [zapTargets] starts: the index of the channel
   /// [session] is playing.
   final int zapIndex;
+
+  /// The live channel's Jikkyo source (plan 176): what
+  /// the comment overlay's channel mapping reads for this
+  /// viewing. Null — recordings, and any live caller that
+  /// cannot describe its channel — offers no overlay. A
+  /// channel switch replaces it with the target's own
+  /// source (see PlayerZapTarget.jikkyoSource).
+  final JikkyoChannelSource? jikkyoLive;
+
+  /// The recording's Jikkyo source (plan 176): the
+  /// channel identity plus the broadcast window the
+  /// past-log archive syncs the playback position against.
+  /// Null — live viewing, and recordings whose listing
+  /// carries no start or duration — offers no overlay.
+  final JikkyoRecordedSource? jikkyoRecorded;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -418,6 +491,69 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// of the transport rows and the ticks off the seek
   /// bar.
   List<Duration> _chapters = const [];
+
+  /// The latest duration the player reported, kept for
+  /// the Jikkyo momentum graph's position fraction
+  /// (plan 176). Zero until the demuxer names one.
+  Duration _lastDuration = Duration.zero;
+
+  // -- Niconico Jikkyo (plan 176) --
+  //
+  // The comment overlay's state: whether it is on for
+  // this screen (the persisted switch, snapshotted at
+  // initState and written back by the toggle), the
+  // channel source in force (the widget's at the open,
+  // the zap target's after a switch), and the comment
+  // session itself. Everything here is beside playback:
+  // no failure in it reaches the player's state machine,
+  // and its timers and connections are torn down with
+  // the screen.
+
+  /// Whether the overlay is on for this screen. The
+  /// settings providers restore asynchronously, so
+  /// initState also re-checks once the restore lands
+  /// (see there); [_jikkyoToggleTouched] marks a viewer
+  /// decision in this screen, which the restore must not
+  /// override.
+  bool _jikkyoOn = false;
+  bool _jikkyoToggleTouched = false;
+
+  /// The Jikkyo client, read once in [initState] (the
+  /// teardown reads no provider; see [_diag]).
+  late final JikkyoClient _jikkyoClient;
+
+  /// The playback buffer choice in force for this
+  /// screen, snapshotted in [initState]: it is part of
+  /// the live comment delay (see jikkyo_policy).
+  int _jikkyoBufferSeconds = 0;
+
+  /// The channel source the comment session resolves
+  /// against (live only; a recording's is the widget's
+  /// and never changes).
+  JikkyoChannelSource? _jikkyoSource;
+
+  /// The mapping the current session resolved, and the
+  /// settings it resolved from (the restore re-check
+  /// compares against the latter).
+  JikkyoChannelMatch? _jikkyoMatch;
+  JikkyoSettings? _jikkyoStartSettings;
+
+  JikkyoPlaybackController? _jikkyoController;
+  final JikkyoDanmakuController _jikkyoOverlayController =
+      JikkyoDanmakuController();
+  Timer? _jikkyoSyncTimer;
+
+  /// The status strip's content, driven by the sync tick
+  /// through this notifier so the 250 ms polling never
+  /// rebuilds the player screen itself.
+  final ValueNotifier<_JikkyoStatus> _jikkyoStatus = ValueNotifier(
+    const _JikkyoStatus(),
+  );
+
+  /// Whether this viewing can offer the overlay at all:
+  /// the caller handed over a channel source.
+  bool get _jikkyoAvailable =>
+      widget.live ? widget.jikkyoLive != null : widget.jikkyoRecorded != null;
 
   /// How long playback may take to reach the playing state before
   /// the screen gives up with a timeout error (plan 29). Kept
@@ -594,6 +730,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }),
     );
     _subscriptions.add(
+      _player.stream.duration.listen((duration) {
+        _lastDuration = duration;
+      }),
+    );
+    _subscriptions.add(
       _player.stream.tracks.listen((tracks) {
         _diag(
           DiagCategory.playback,
@@ -684,6 +825,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }),
     );
     _observeSeekable();
+    // The Jikkyo overlay (plan 176) snapshots its switch
+    // and the buffer choice like the decode mode above:
+    // a settings change applies from the next playback.
+    // The persisted values restore asynchronously (see
+    // the providers), so a microtask re-checks once the
+    // restore has landed: an untouched screen follows the
+    // restored switch, and a session started from the
+    // default settings restarts against the restored ones
+    // (the channel mapping may differ). A toggle the
+    // viewer made in this screen is never overridden.
+    _jikkyoClient = ref.read(jikkyoClientProvider);
+    _jikkyoBufferSeconds = ref.read(playbackBufferProvider);
+    _jikkyoOn = ref.read(jikkyoEnabledProvider);
+    _jikkyoSource = widget.jikkyoLive;
+    if (_jikkyoOn && _jikkyoAvailable) {
+      _startOrRestartJikkyo();
+    }
+    Future.microtask(() {
+      if (!mounted || _jikkyoToggleTouched) return;
+      final restoredOn = ref.read(jikkyoEnabledProvider);
+      if (restoredOn != _jikkyoOn) {
+        setState(() => _jikkyoOn = restoredOn);
+        if (restoredOn && _jikkyoAvailable) {
+          _startOrRestartJikkyo();
+        }
+        return;
+      }
+      if (_jikkyoOn &&
+          _jikkyoAvailable &&
+          ref.read(jikkyoSettingsProvider) != _jikkyoStartSettings) {
+        _startOrRestartJikkyo();
+      }
+    });
     _open();
     _loadChapters();
   }
@@ -899,6 +1073,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
     await _open();
     if (!mounted) return;
+    // The comment session follows the channel (plan 176):
+    // the new channel's source replaces the old one's, and
+    // a session that is on restarts against it.
+    _jikkyoSource = target.jikkyoSource;
+    if (_jikkyoOn) {
+      _startOrRestartJikkyo();
+    }
     setState(() {
       _zapping = false;
       // Player events were held back while the switch was
@@ -910,6 +1091,366 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _watchdog?.cancel();
       }
     });
+  }
+
+  /// The channel source the comment session resolves
+  /// against now (plan 176): the live source in force
+  /// (the widget's, or the zap target's after a switch),
+  /// or the recording's fixed one.
+  JikkyoChannelSource? get _currentJikkyoSource =>
+      widget.live ? _jikkyoSource : widget.jikkyoRecorded?.channel;
+
+  /// Starts the comment session for the viewing in force,
+  /// replacing any session already running (plan 176):
+  /// resolves the channel mapping from the current
+  /// settings, opens the live stream or the archive sync,
+  /// and starts the polling timer that feeds the overlay.
+  /// A channel with no mapping (or a manual "off") gets
+  /// the status line only — there is nothing to connect
+  /// to, and that is a normal state, not a failure.
+  void _startOrRestartJikkyo() {
+    unawaited(_stopJikkyo());
+    if (!_jikkyoOn || !mounted || !_jikkyoAvailable) return;
+    final settings = ref.read(jikkyoSettingsProvider);
+    _jikkyoStartSettings = settings;
+    final source = _currentJikkyoSource;
+    if (source == null) {
+      _jikkyoMatch = null;
+      _refreshJikkyoStatus(settings);
+      return;
+    }
+    final match = source.resolve(settings);
+    _jikkyoMatch = match;
+    if (!match.hasChannel) {
+      _diag(
+        DiagCategory.playback,
+        'jikkyo: no channel for ${match.displayLabel} '
+        '(source: ${match.source.name}); overlay stays empty',
+      );
+      _refreshJikkyoStatus(settings);
+      return;
+    }
+    final controller = JikkyoPlaybackController(
+      client: _jikkyoClient,
+      onStateChanged: _onJikkyoStateChanged,
+    );
+    _jikkyoController = controller;
+    if (widget.live) {
+      controller.startLive(
+        jkId: match.jkId!,
+        initialNasneTitle: source.programTitle ?? '',
+      );
+    } else {
+      final recorded = widget.jikkyoRecorded!;
+      controller.startRecorded(
+        jkId: match.jkId!,
+        scheduledStart: recorded.scheduledStart,
+        duration: Duration(seconds: recorded.durationSeconds),
+      );
+    }
+    _diag(
+      DiagCategory.playback,
+      'jikkyo: started for ${match.jkId} '
+      '(channel: ${match.displayLabel}, source: ${match.source.name})',
+    );
+    _jikkyoSyncTimer = Timer.periodic(
+      const Duration(milliseconds: 250),
+      (_) => _syncJikkyoTick(),
+    );
+    _refreshJikkyoStatus(settings);
+  }
+
+  /// Stops the comment session (plan 176): the polling
+  /// timer, the live connection and the archive state go
+  /// away, and the overlay is emptied. Runs from the
+  /// toggle, a restart, and the screen's teardown — the
+  /// teardown path reads no provider and tolerates being
+  /// called with nothing running.
+  Future<void> _stopJikkyo() async {
+    _jikkyoSyncTimer?.cancel();
+    _jikkyoSyncTimer = null;
+    final controller = _jikkyoController;
+    _jikkyoController = null;
+    _jikkyoMatch = null;
+    _jikkyoOverlayController.clear();
+    if (controller != null) {
+      controller.dispose();
+    }
+  }
+
+  /// The comment session reports a change worth showing
+  /// (plan 176): the live channel info landed, or an
+  /// archive chunk did. Refreshes the status strip only.
+  void _onJikkyoStateChanged() {
+    if (!mounted || !_jikkyoOn) return;
+    _refreshJikkyoStatus(ref.read(jikkyoSettingsProvider));
+  }
+
+  /// One polling step (plan 176): asks the session for
+  /// the comments whose moment the picture has reached
+  /// since the last step and hands them to the overlay.
+  /// While playback is not running nothing is polled —
+  /// for a recording the position stands still anyway,
+  /// and for live the frozen frame's moment has passed:
+  /// on resume the session's cursor jump drops the gap
+  /// instead of dumping it on screen.
+  void _syncJikkyoTick() {
+    if (!mounted || !_jikkyoOn) return;
+    final controller = _jikkyoController;
+    if (controller == null) return;
+    final settings = ref.read(jikkyoSettingsProvider);
+    if (_playingNow) {
+      final List<JikkyoComment> incoming;
+      if (widget.live) {
+        controller.updateLiveProgramTitle(
+          _currentJikkyoSource?.programTitle ?? '',
+        );
+        incoming = controller.pollLiveComments(
+          effectivePlaybackClock: DateTime.now(),
+          delaySeconds: jikkyoLiveDelaySeconds(
+            baseDelaySeconds: settings.liveDelaySeconds,
+            playbackBufferSeconds: _jikkyoBufferSeconds,
+          ),
+          manualOffsetSeconds: settings.manualOffsetSeconds,
+        );
+      } else {
+        incoming = controller.pollRecordedComments(
+          position: _lastPosition,
+          offsetSeconds: settings.manualOffsetSeconds,
+        );
+      }
+      if (incoming.isNotEmpty) {
+        _jikkyoOverlayController.enqueue(incoming);
+      }
+    }
+    _refreshJikkyoStatus(settings);
+  }
+
+  /// Rebuilds the status strip's content from the match
+  /// and the session (plan 176), through the notifier, so
+  /// the polling cadence never rebuilds this screen. The
+  /// strip is a status display, not a control: it names
+  /// the Jikkyo channel, the programme or archive state,
+  /// and the programme-mismatch warning.
+  void _refreshJikkyoStatus(JikkyoSettings settings) {
+    final match = _jikkyoMatch;
+    if (!_jikkyoOn || match == null) {
+      if (_jikkyoStatus.value.text != null) {
+        _jikkyoStatus.value = const _JikkyoStatus();
+      }
+      return;
+    }
+    final controller = _jikkyoController;
+    final String text;
+    var mismatch = false;
+    var buckets = const <int>[];
+    var fraction = 0.0;
+    if (widget.live) {
+      text = jikkyoLiveStatusText(
+        match: match,
+        connected: controller?.liveConnected ?? false,
+        jikkyoProgramTitle: controller?.jikkyoProgramTitle,
+        offsetSeconds: settings.manualOffsetSeconds,
+      );
+      mismatch = controller?.isProgramLikelyDifferent ?? false;
+    } else {
+      text = jikkyoRecordedStatusText(
+        match: match,
+        loadedAny: controller?.recordedLoadedAny ?? false,
+        totalCommentCount: controller?.totalCommentCount ?? 0,
+        offsetSeconds: settings.manualOffsetSeconds,
+      );
+      buckets = controller?.momentumBuckets ?? const [];
+      final totalMs = _lastDuration.inMilliseconds;
+      fraction = totalMs > 0
+          ? (_lastPosition.inMilliseconds / totalMs).clamp(0.0, 1.0)
+          : 0.0;
+    }
+    final current = _jikkyoStatus.value;
+    if (current.text != text ||
+        current.mismatch != mismatch ||
+        !identical(current.buckets, buckets) ||
+        (current.posFraction - fraction).abs() > 0.002) {
+      _jikkyoStatus.value = _JikkyoStatus(
+        text: text,
+        mismatch: mismatch,
+        buckets: buckets,
+        posFraction: fraction,
+      );
+    }
+  }
+
+  /// The app-bar toggle (plan 176): turns the overlay on
+  /// or off for this viewing and persists the choice, so
+  /// the next viewing starts the same way.
+  void _toggleJikkyo() {
+    final next = !_jikkyoOn;
+    _jikkyoToggleTouched = true;
+    setState(() => _jikkyoOn = next);
+    unawaited(ref.read(jikkyoEnabledProvider.notifier).set(next));
+    _diag(DiagCategory.playback, 'jikkyo: toggled ${next ? 'on' : 'off'}');
+    if (next) {
+      _startOrRestartJikkyo();
+    } else {
+      unawaited(_stopJikkyo());
+      _jikkyoStatus.value = const _JikkyoStatus();
+    }
+  }
+
+  /// The 「実況調整」 dialog (plan 176): the channel
+  /// mapping for the channel being watched (a manual
+  /// override, "off", or back to automatic) and the sync
+  /// offset, which is the persisted setting the settings
+  /// screen also edits. A mapping change restarts the
+  /// session against the new resolution.
+  Future<void> _openJikkyoQuickDialog() async {
+    if (!mounted) return;
+    final settingsNotifier = ref.read(jikkyoSettingsProvider.notifier);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final settings = ref.read(jikkyoSettingsProvider);
+            final source = _currentJikkyoSource;
+            final match = source?.resolve(settings);
+            final offset = settings.manualOffsetSeconds;
+            return AlertDialog(
+              title: const Text('ニコニコ実況調整'),
+              content: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (match != null) ...[
+                      Text(
+                        '現在の参照チャンネル: '
+                        '${match.isDisabled ? 'このチャンネルは無効' : (match.channelDef?.displayLabel ?? '自動判定なし (未割当)')}'
+                        ' (${_jikkyoMatchSourceLabel(match.source)})',
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.tv),
+                        label: const Text('チャンネルを変更 / 無効化'),
+                        onPressed: () async {
+                          final selected = await _pickJikkyoChannelDialog(
+                            dialogContext,
+                            currentMatch: match,
+                          );
+                          if (selected == null) return;
+                          if (selected == '__auto__') {
+                            await settingsNotifier.removeChannelOverride(
+                              match.overrideKey,
+                            );
+                          } else {
+                            await settingsNotifier.setChannelOverride(
+                              match.overrideKey,
+                              selected,
+                              label: match.displayLabel,
+                            );
+                          }
+                          if (mounted) {
+                            _startOrRestartJikkyo();
+                            setDialogState(() {});
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    Text(
+                      '表示タイミング補正: '
+                      '${offset == 0 ? '±0秒' : '${offset > 0 ? '+' : ''}$offset秒'}',
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final delta in const [-10, -1, 0, 1, 10])
+                          OutlinedButton(
+                            onPressed: () async {
+                              await settingsNotifier.setManualOffsetSeconds(
+                                delta == 0 ? 0 : offset + delta,
+                              );
+                              setDialogState(() {});
+                            },
+                            child: Text(
+                              delta == 0
+                                  ? '0秒'
+                                  : (delta > 0 ? '+$delta秒' : '$delta秒'),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                FilledButton(
+                  autofocus: true,
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('閉じる'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// The channel picker behind 「実況調整」 (plan 176):
+  /// back to automatic, off for this channel, or one of
+  /// the Jikkyo channels. Answers the channel id,
+  /// [kJikkyoDisabledId], '__auto__', or null for cancel.
+  Future<String?> _pickJikkyoChannelDialog(
+    BuildContext parentContext, {
+    required JikkyoChannelMatch currentMatch,
+  }) {
+    return showDialog<String>(
+      context: parentContext,
+      builder: (context) {
+        return AlertDialog(
+          title: Text('${currentMatch.displayLabel} の実況先'),
+          content: SizedBox(
+            width: 420,
+            height: 360,
+            child: ListView(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.auto_fix_high),
+                  title: const Text('自動判定に戻す'),
+                  onTap: () => Navigator.of(context).pop('__auto__'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.block),
+                  title: const Text('このチャンネルは実況しない (無効)'),
+                  selected: currentMatch.isDisabled,
+                  onTap: () => Navigator.of(context).pop(kJikkyoDisabledId),
+                ),
+                const Divider(),
+                for (final ch in kJikkyoChannels)
+                  ListTile(
+                    title: Text(ch.displayLabel),
+                    selected: currentMatch.jkId == ch.id,
+                    trailing: currentMatch.jkId == ch.id
+                        ? const Icon(Icons.check)
+                        : null,
+                    onTap: () => Navigator.of(context).pop(ch.id),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   /// Applies the caption selection for the current toggle
@@ -1589,6 +2130,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       [
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
+        (
+          name: 'jikkyo',
+          run: () {
+            unawaited(_stopJikkyo());
+            _jikkyoOverlayController.dispose();
+          },
+        ),
         (name: 'wakelock', run: () => _wakelockSession.release()),
         (
           name: 'subscriptions',
@@ -1747,6 +2295,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               ),
               onPressed: _toggleSubtitles,
             ),
+          // The Jikkyo overlay's toggle and adjustment
+          // (plan 176): offered whenever the caller could
+          // describe the channel, whatever the switch's
+          // state — the toggle is how a viewing turns it
+          // on. The adjustment dialog rides on a running
+          // (or resolvable) session, so it shows only
+          // while the overlay is on.
+          if (_jikkyoAvailable)
+            IconButton(
+              tooltip: 'ニコニコ実況',
+              icon: Icon(_jikkyoOn ? Icons.forum : Icons.forum_outlined),
+              onPressed: _toggleJikkyo,
+            ),
+          if (_jikkyoAvailable && _jikkyoOn)
+            IconButton(
+              tooltip: '実況調整',
+              icon: const Icon(Icons.tune),
+              onPressed: _openJikkyoQuickDialog,
+            ),
         ],
       ),
       body: _error != null
@@ -1813,9 +2380,115 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ),
+                // The Jikkyo comment layer and its status
+                // strip (plan 176): over the picture, under
+                // the interruption banner. The layer itself
+                // takes no input; the strip is a display.
+                if (_jikkyoOn && _jikkyoAvailable)
+                  Positioned.fill(
+                    child: JikkyoDanmakuOverlay(
+                      settings: ref.watch(jikkyoSettingsProvider),
+                      controller: _jikkyoOverlayController,
+                      isPlaying: _playingNow,
+                      playbackRate: _playbackRate,
+                      avoidBottomSubtitles: _subtitlesOn,
+                    ),
+                  ),
+                if (_jikkyoOn && _jikkyoAvailable) _buildJikkyoStatusBar(),
                 if (_interrupted) _buildInterruptionBanner(),
               ],
             ),
+    );
+  }
+
+  /// The Jikkyo status strip (plan 176): a slim bar along
+  /// the picture's top edge naming the Jikkyo channel the
+  /// comments come from and their state, with the
+  /// programme-mismatch warning when the two sides' titles
+  /// clearly diverge (a local programme on a network
+  /// channel is the usual cause). For a recording, the
+  /// comment-momentum graph rides under the line. The
+  /// content arrives through [_jikkyoStatus], so the
+  /// polling cadence costs no rebuild of this screen.
+  Widget _buildJikkyoStatusBar() {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: ValueListenableBuilder<_JikkyoStatus>(
+        valueListenable: _jikkyoStatus,
+        builder: (context, status, _) {
+          if (status.text == null) return const SizedBox.shrink();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                color: Colors.black54,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.forum_outlined,
+                      color: Colors.white70,
+                      size: 14,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        status.text!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                    if (status.mismatch) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF57C00)
+                              .withValues(alpha: 0.25),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: Colors.amberAccent,
+                            width: 1,
+                          ),
+                        ),
+                        child: const Text(
+                          '別番組の可能性',
+                          style: TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (status.buckets.isNotEmpty)
+                Container(
+                  color: Colors.black38,
+                  child: JikkyoMomentumGraph(
+                    buckets: status.buckets,
+                    posFraction: status.posFraction,
+                    height: 22,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
     );
   }
 
