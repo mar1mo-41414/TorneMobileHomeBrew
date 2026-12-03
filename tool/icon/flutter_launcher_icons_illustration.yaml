@@ -1,0 +1,16 @@
+# Alternate app icon "illustration" (plan 173): the plan-171
+# Nasuka illustration. Generates the Android icon set named
+# ic_launcher_illustration and the iOS icon set AppIconIllustration,
+# which the settings screen's icon switcher selects at runtime
+# (Android activity-alias / iOS alternate icon). Run from the repo
+# root:
+#   dart run flutter_launcher_icons -f tool/icon/flutter_launcher_icons_illustration.yaml
+flutter_launcher_icons:
+  android: "ic_launcher_illustration"
+  ios: "AppIconIllustration"
+  image_path: "assets/icon/app_icon_illustration_1024.png"
+  remove_alpha_ios: true
+  adaptive_icon_background: "#6F4AB0"
+  adaptive_icon_foreground: "assets/icon/app_icon_illustration_1024.png"
+  macos:
+    generate: false

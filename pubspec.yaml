@@ -1,7 +1,7 @@
 name: tmhb
 description: "torne mobile HomeBrew edition - a homebrew client for nasne (official firmware)."
 publish_to: 'none'
-version: 1.5.0+51
+version: 1.5.0+52
 
 environment:
   sdk: ^3.14.0
@@ -34,14 +34,29 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Settings-screen previews of the selectable app icons
+  # (plan 173). Only the small previews are bundled; the 1024
+  # masters stay build-time inputs for flutter_launcher_icons.
+  assets:
+    - assets/icon/preview_new.png
+    - assets/icon/preview_illustration.png
+    - assets/icon/preview_legacy.png
 
 # App icon generation (dart run flutter_launcher_icons).
-# Source art: assets/icon/app_icon_source.png (Nasuka illustration
-# by nullpon19, used with permission); the 1024 PNG is the same art
-# with its transparent corners filled by extending the
-# illustration's own purple edge colors so the icon is full-bleed
-# with no alpha. The adaptive-icon background (#6F4AB0) is the
-# illustration's edge purple at mid-height.
+# Default icon: assets/icon/app_icon_source.png (Nasuka in 3D, by
+# nullpon19, used with permission); the 1024 PNG is the same art
+# made full-bleed with no alpha — pixels outside the art (the
+# source carries a soft white glow in its semi-transparent fringe,
+# which is not part of the art) are filled with the nearest art
+# pixel's color, so the corners take the art's own background
+# lavender. The adaptive-icon background (#A392ED) is that
+# lavender measured at the left/right edges at mid-height.
+# The two alternate icons the settings screen can switch to
+# (plan 173) are generated from tool/icon/: the plan-171
+# illustration (assets/icon/app_icon_illustration_1024.png,
+# background #6F4AB0) and the pre-171 icon restored from git
+# history (assets/icon/app_icon_legacy_1024.png, background
+# #211753).
 flutter_launcher_icons:
   android: true
   ios: true
@@ -50,7 +65,7 @@ flutter_launcher_icons:
     image_path: "assets/icon/app_icon_1024.png"
   image_path: "assets/icon/app_icon_1024.png"
   remove_alpha_ios: true
-  adaptive_icon_background: "#6F4AB0"
+  adaptive_icon_background: "#A392ED"
   adaptive_icon_foreground: "assets/icon/app_icon_1024.png"
 
 # Vendored media_kit native-library packages (third_party/) replace the
