@@ -1,0 +1,16 @@
+# Alternate app icon "legacy" (plan 173): the icon in use before
+# plan 171, restored from git history. Generates the Android icon
+# set named ic_launcher_legacy and the iOS icon set AppIconLegacy,
+# which the settings screen's icon switcher selects at runtime
+# (Android activity-alias / iOS alternate icon). Run from the repo
+# root:
+#   dart run flutter_launcher_icons -f tool/icon/flutter_launcher_icons_legacy.yaml
+flutter_launcher_icons:
+  android: "ic_launcher_legacy"
+  ios: "AppIconLegacy"
+  image_path: "assets/icon/app_icon_legacy_1024.png"
+  remove_alpha_ios: true
+  adaptive_icon_background: "#211753"
+  adaptive_icon_foreground: "assets/icon/app_icon_legacy_1024.png"
+  macos:
+    generate: false

@@ -37,6 +37,14 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、セリフの語尾を設定で自由に変更できるようにしました'
         '(語尾の設定は、ナスカを出現させると設定画面に現れます)。',
   ),
+  FeatureCredit(
+    name: 'アプリアイコン (ナスカ)',
+    source: 'nullpon19 の作画',
+    note:
+        'ホーム画面に表示されるアプリアイコンです。'
+        '既定の 3D レンダリング版のほか、イラスト版と、'
+        'それ以前のアイコンを設定画面から選べます。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

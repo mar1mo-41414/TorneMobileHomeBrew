@@ -42,11 +42,50 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+        </activity>
+        <!-- Launcher entries (plan 173): one activity-alias per
+             selectable app icon, all targeting MainActivity. The
+             settings screen enables exactly one alias through
+             PackageManager and the enabled alias supplies the
+             launcher icon; the label comes from the application
+             label (the TV flavor replaces it with its own), so
+             the aliases declare none. IconNew is the default.
+             The aliases live in the main source set so the TV
+             flavor — a different applicationId over the same
+             classes — inherits them unchanged. -->
+        <activity-alias
+            android:name="com.markun.tmhb.IconNew"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:targetActivity="com.markun.tmhb.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name="com.markun.tmhb.IconIllustration"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_illustration"
+            android:targetActivity="com.markun.tmhb.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.markun.tmhb.IconLegacy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_legacy"
+            android:targetActivity="com.markun.tmhb.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- FileProvider for the debug log share sheet (plan 46).
              Its paths file exposes only the share staging
              subdirectory of the cache dir. -->
