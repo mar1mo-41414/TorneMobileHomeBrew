@@ -27,6 +27,7 @@ import '../core/core.dart';
 import 'epg_genre.dart';
 import 'epg_reserved.dart';
 import 'epg_reserved_style.dart';
+import 'epg_title_badges.dart';
 import 'epg_search_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -980,6 +981,13 @@ class _EventTile extends StatelessWidget {
     final top = startMin * _pxPerMinute;
     final height = math.max(10, (endMin - startMin) * _pxPerMinute - 1);
     final title = event.title;
+    // The title's broadcast marks (字 / 再 / ...), shown
+    // as miniature badges on the time line; the title
+    // text itself renders cleaned of them
+    // (epg_title_badges.dart).
+    final titleMarks = title == null
+        ? const ParsedBroadcastTitle(cleanTitle: '')
+        : parseBroadcastTitleBadges(title);
     final timeText = formatTimeJst(event.start);
     // The fill style paints the whole tile in the reserved
     // red; its text turns white to stay readable on it.
@@ -1060,14 +1068,27 @@ class _EventTile extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(timeText, style: timeStyle),
+                              Row(
+                                children: [
+                                  Text(timeText, style: timeStyle),
+                                  const Spacer(),
+                                  for (final mark in titleMarks.attributeMarks)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 2),
+                                      child: BroadcastMarkBadge(
+                                        label: mark,
+                                        inverted: filled,
+                                      ),
+                                    ),
+                                ],
+                              ),
                               if (title != null)
                                 Expanded(
-                                  child: Text(
-                                    title,
+                                  child: BroadcastTitleText(
+                                    title: title,
                                     style: titleStyle,
-                                    overflow: TextOverflow.ellipsis,
                                     maxLines: maxTitleLines.clamp(1, 4),
+                                    inverted: filled,
                                   ),
                                 ),
                             ],
@@ -1090,14 +1111,13 @@ class _EventTile extends StatelessWidget {
                               if (title != null) ...[
                                 const SizedBox(width: 4),
                                 Expanded(
-                                  child: Text(
-                                    title,
+                                  child: BroadcastTitleText(
+                                    title: title,
                                     style: titleStyle?.copyWith(
                                       fontSize: 10,
                                       height: 1.1,
                                     ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    inverted: filled,
                                   ),
                                 ),
                               ],
@@ -1271,13 +1291,22 @@ class EpgEventDetailDialog extends StatelessWidget {
     // its cancel side (see confirmDialog).
     final tv = isTvVariant(context);
     return AlertDialog(
-      title: Text(event.title ?? '番組情報なし'),
+      title: BroadcastTitleText(title: event.title ?? '番組情報なし', maxLines: 3),
       content: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(channelName, style: theme.textTheme.bodySmall),
+            // The title's attribute marks as badges under
+            // the channel name (epg_title_badges.dart).
+            if (event.title != null &&
+                parseBroadcastTitleBadges(event.title!)
+                    .attributeMarks
+                    .isNotEmpty) ...[
+              const SizedBox(height: 6),
+              BroadcastMarkBadgesRow(title: event.title!),
+            ],
             if (genreLabel != null)
               Text('ジャンル: $genreLabel', style: theme.textTheme.bodySmall),
             Text(

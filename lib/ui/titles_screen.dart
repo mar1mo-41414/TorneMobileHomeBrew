@@ -65,6 +65,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
+import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
@@ -602,7 +603,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
             return ListTile(
               selected: t.id == widget.selectedId,
               leading: _TitleLeading(reg: reg, title: t),
-              title: Text(t.title),
+              title: BroadcastTitleRow(title: t.title),
               subtitle: Text(
                 '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
                 '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
@@ -926,8 +927,19 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
         // (TvFocusAnchor) so D-pad traversal can scroll back to
         // the top of the detail (plan 123).
         TvFocusAnchor(
-          child: Text(t.title, style: Theme.of(context).textTheme.titleLarge),
+          child: BroadcastTitleText(
+            title: t.title,
+            style: Theme.of(context).textTheme.titleLarge,
+            maxLines: null,
+          ),
         ),
+        // The title's attribute marks as badges under the
+        // heading (epg_title_badges.dart); nothing renders
+        // when the title carries none.
+        if (parseBroadcastTitleBadges(t.title).attributeMarks.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          BroadcastMarkBadgesRow(title: t.title),
+        ],
         const SizedBox(height: 12),
         if (t.scheduledStart != null)
           FieldRow(

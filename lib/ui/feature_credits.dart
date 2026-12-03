@@ -45,6 +45,14 @@ const List<FeatureCredit> featureCredits = [
         '選べるようにしました。設定 → 番組表の「予約済み番組の表示」から変更できます。'
         '既定は従来どおりの赤枠です。',
   ),
+  FeatureCredit(
+    name: '放送マークのミニバッジ',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '番組タイトルに含まれる放送マーク ([字] [二] [再] など) を小さなバッジに'
+        '分離して表示し、[新] [終] [初] はタイトル先頭の色付きチップにしました。'
+        '番組表・番組検索・録画済み一覧と詳細・TV 視聴の詳細で表示します。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

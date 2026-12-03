@@ -23,6 +23,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'epg_subchannel_visibility.dart';
+import 'epg_title_badges.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
 import 'player_screen.dart';
@@ -385,11 +386,21 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
         // both hold focus (TvFocusAnchor) so D-pad traversal can
         // scroll to both ends of the detail (plan 123).
         TvFocusAnchor(
-          child: Text(
-            ch.programTitle,
+          child: BroadcastTitleText(
+            title: ch.programTitle,
             style: Theme.of(context).textTheme.titleLarge,
+            maxLines: null,
           ),
         ),
+        // The programme's attribute marks as badges under
+        // the heading (epg_title_badges.dart); nothing
+        // renders when the title carries none.
+        if (parseBroadcastTitleBadges(ch.programTitle)
+            .attributeMarks
+            .isNotEmpty) ...[
+          const SizedBox(height: 6),
+          BroadcastMarkBadgesRow(title: ch.programTitle),
+        ],
         const SizedBox(height: 12),
         if (ch.channelName != null)
           FieldRow(label: 'チャンネル', value: ch.channelName!),
