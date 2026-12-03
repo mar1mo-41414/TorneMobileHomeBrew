@@ -24,8 +24,19 @@ import '../app/variant.dart';
 import '../core/core.dart';
 import 'home_assistant_3d.dart';
 import 'nasuka_speech_policy.dart';
+import 'rec_ng_dismissal.dart';
 
 const String nasukaDismissQuery = 'お前を消す方法';
+
+/// The recording failures Nasuka's lines count: the unit's
+/// list without the entries the viewer has dismissed in this
+/// app (fork import), so the failure line matches what the
+/// home screen shows.
+List<RecNgItem>? _visibleRecNg(WidgetRef ref, RegisteredNasne reg) {
+  final items = ref.read(recNgProvider(reg)).value;
+  if (items == null) return null;
+  return visibleRecNgItems(reg, items, ref.read(dismissedRecNgKeysProvider));
+}
 
 /// Nasuka's entry greeting, with the configured speech [suffix]
 /// substituted like every other line.
@@ -312,7 +323,7 @@ class _HomeAssistantOverlayState extends ConsumerState<HomeAssistantOverlay>
           liveStatus: reg == null
               ? null
               : ref.read(liveStatusProvider(reg)).value,
-          recNg: reg == null ? null : ref.read(recNgProvider(reg)).value,
+          recNg: reg == null ? null : _visibleRecNg(ref, reg),
           reg: reg,
           seed: _commentCounter++,
           suffix: ref.read(nasukaSpeechSuffixProvider),

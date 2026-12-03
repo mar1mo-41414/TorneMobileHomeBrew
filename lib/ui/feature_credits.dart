@@ -46,6 +46,15 @@ const List<FeatureCredit> featureCredits = [
         '不具合の報告時に再生の経緯を一緒に送れます。保存先は診断ログと'
         '同じフォルダで、共有や書き出しの経路も診断ログと共通です。',
   ),
+  FeatureCredit(
+    name: '録画失敗の確認済み (非表示) 管理',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        'ホーム画面の録画失敗の一覧で、確認済みの失敗を1件ずつ、または'
+        'まとめて非表示にできます。nasne 本体の失敗履歴は読み取り専用で'
+        '消去できないため、非表示はこのアプリ内の表示だけの扱いです'
+        '(失敗の記録そのものはどこにも消えません)。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

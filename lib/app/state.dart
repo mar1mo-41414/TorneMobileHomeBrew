@@ -7,6 +7,7 @@
 /// substitute fakes by overriding the composition-root providers.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -167,6 +168,96 @@ final liveStatusProvider = FutureProvider.family<LiveStatus, RegisteredNasne>(
 final recNgProvider = FutureProvider.family<List<RecNgItem>, RegisteredNasne>(
   (ref, reg) => ref.watch(deviceServicesProvider(reg)).deviceInfo.listRecNg(),
 );
+
+/// The recording-failure entries the viewer has confirmed and
+/// dismissed (fork import; see ui/rec_ng_dismissal.dart). The
+/// unit's failure list is read-only, so dismissal is an
+/// app-side display set, persisted as the entries' composite
+/// keys in the key-value store: the unit's history is never
+/// touched, and the failure records themselves are not deleted
+/// anywhere — a reinstall simply shows them again.
+class DismissedRecNgKeysNotifier extends Notifier<Set<String>> {
+  static const _key = 'dismissed_rec_ng_keys';
+
+  /// The restore from the store, in flight from [build] until
+  /// it lands. Every mutation awaits it first: a dismissal made
+  /// while the restore is still reading must not be merged
+  /// against (or overwritten by) a stale read — the restore and
+  /// the saves form one serialized read-modify-write chain.
+  Future<void> _restore = Future<void>.value();
+
+  @override
+  Set<String> build() {
+    final store = ref.watch(keyValueStoreProvider);
+    _restore = Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || raw == null || raw.isEmpty) return;
+      final restored = decodeDismissedRecNgKeys(raw);
+      if (restored.isNotEmpty) state = {...state, ...restored};
+    });
+    return const {};
+  }
+
+  /// Decodes the stored key set. A corrupt value decodes to the
+  /// empty set and is NOT written back: the stored value stays
+  /// as it was rather than being replaced by a lossy read (the
+  /// data-preservation rule).
+  static Set<String> decodeDismissedRecNgKeys(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const {};
+      return {
+        for (final entry in decoded)
+          if (entry is String && entry.isNotEmpty) entry,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _save(Set<String> next) async {
+    final sorted = next.toList()..sort();
+    await ref.read(keyValueStoreProvider).write(_key, jsonEncode(sorted));
+  }
+
+  /// Dismisses one entry by its composite key.
+  Future<void> dismiss(String key) async {
+    await _restore;
+    if (key.isEmpty || state.contains(key)) return;
+    final next = {...state, key};
+    state = next;
+    await _save(next);
+  }
+
+  /// Dismisses several entries at once (the section's
+  /// dismiss-all).
+  Future<void> dismissAll(Iterable<String> keys) async {
+    await _restore;
+    final next = {...state};
+    var changed = false;
+    for (final k in keys) {
+      if (k.isNotEmpty && next.add(k)) changed = true;
+    }
+    if (!changed) return;
+    state = next;
+    await _save(next);
+  }
+
+  /// Brings a dismissed entry back (the snackbar's undo, and
+  /// the way back from a mistaken dismissal in general).
+  Future<void> restore(String key) async {
+    await _restore;
+    if (!state.contains(key)) return;
+    final next = {...state}..remove(key);
+    state = next;
+    await _save(next);
+  }
+}
+
+final dismissedRecNgKeysProvider =
+    NotifierProvider<DismissedRecNgKeysNotifier, Set<String>>(
+      DismissedRecNgKeysNotifier.new,
+    );
 
 final networkInfoProvider = FutureProvider.family<NetworkInfo, RegisteredNasne>(
   (ref, reg) =>
