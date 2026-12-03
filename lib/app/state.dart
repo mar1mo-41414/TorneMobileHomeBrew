@@ -165,6 +165,72 @@ final liveStatusProvider = FutureProvider.family<LiveStatus, RegisteredNasne>(
       ref.watch(deviceServicesProvider(reg)).deviceInfo.getLiveStatus(),
 );
 
+/// Whether the recorded titles list folds same-series
+/// recordings into folder rows (fork import). On by default,
+/// like the fork: a long-running series otherwise floods the
+/// list. Persisted in the key-value store; the grouping itself
+/// is pure view logic (ui/title_list_filter.dart).
+class GroupTitlesNotifier extends Notifier<bool> {
+  static const _key = 'group_titles';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      if (raw == '0') state = false;
+      if (raw == '1') state = true;
+    });
+    return true;
+  }
+
+  Future<void> set(bool value) async {
+    _dirty = true;
+    state = value;
+    await ref.read(keyValueStoreProvider).write(_key, value ? '1' : '0');
+  }
+}
+
+final groupTitlesProvider = NotifierProvider<GroupTitlesNotifier, bool>(
+  GroupTitlesNotifier.new,
+);
+
+/// Whether the player advances to the next episode of a series
+/// when a recording ends (fork import). On by default, like the
+/// fork. Persisted in the key-value store; the setting's toggle
+/// lives in the settings screen's playback section.
+class AutoPlayNextEpisodeNotifier extends Notifier<bool> {
+  static const _key = 'auto_play_next_episode';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      if (raw == '0') state = false;
+      if (raw == '1') state = true;
+    });
+    return true;
+  }
+
+  Future<void> set(bool value) async {
+    _dirty = true;
+    state = value;
+    await ref.read(keyValueStoreProvider).write(_key, value ? '1' : '0');
+  }
+}
+
+final autoPlayNextEpisodeProvider =
+    NotifierProvider<AutoPlayNextEpisodeNotifier, bool>(
+      AutoPlayNextEpisodeNotifier.new,
+    );
+
 final recNgProvider = FutureProvider.family<List<RecNgItem>, RegisteredNasne>(
   (ref, reg) => ref.watch(deviceServicesProvider(reg)).deviceInfo.listRecNg(),
 );

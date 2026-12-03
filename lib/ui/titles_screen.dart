@@ -68,6 +68,7 @@ import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
+import 'player_next_episode_policy.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
@@ -358,6 +359,11 @@ class _TitleList extends ConsumerStatefulWidget {
 }
 
 class _TitleListState extends ConsumerState<_TitleList> {
+  /// Series folders currently expanded inline (fork import):
+  /// group keys from groupRecordedTitles. Expansion is view
+  /// state only; it is not persisted.
+  final Set<String> _expandedGroups = <String>{};
+
   final _searchController = TextEditingController();
   String _query = '';
   TitleSortOrder _sort = TitleSortOrder.recordedNewest;
@@ -495,6 +501,12 @@ class _TitleListState extends ConsumerState<_TitleList> {
                   selected: _unwatchedOnly,
                   onSelected: (value) => setState(() => _unwatchedOnly = value),
                 ),
+                FilterChip(
+                  label: const Text('シリーズでまとめる'),
+                  selected: ref.watch(groupTitlesProvider),
+                  onSelected: (value) =>
+                      ref.read(groupTitlesProvider.notifier).set(value),
+                ),
                 if (filter.isActive) ...[
                   TextButton(
                     onPressed: _clearFilters,
@@ -542,6 +554,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
                   list: snapshot.titles,
                   stillLoading: stillLoading,
                   filter: filter,
+                  grouped: ref.watch(groupTitlesProvider),
                 ),
         ),
       ],
@@ -558,6 +571,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
     required List<RecordedTitle> list,
     required bool stillLoading,
     required TitleListFilter filter,
+    required bool grouped,
   }) {
     if (list.isEmpty) {
       if (stillLoading) {
@@ -595,45 +609,100 @@ class _TitleListState extends ConsumerState<_TitleList> {
         // no detail pane existed to show it — so selecting
         // a title appeared to do nothing at all.
         final twoPane = constraints.maxWidth >= twoPaneBreakpoint;
-        final listView = ListView.builder(
-          itemCount: view.length,
-          itemBuilder: (context, i) {
-            final t = view[i];
-            return ListTile(
-              selected: t.id == widget.selectedId,
-              leading: _TitleLeading(reg: reg, title: t),
-              title: Text(t.title),
-              subtitle: Text(
-                '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-                '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-                '${t.channelName != null ? ' ${t.channelName}' : ''}',
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (t.protectFlag) const Icon(Icons.lock, size: 16),
-                  if (t.newFlag)
-                    const Padding(
-                      padding: EdgeInsets.only(left: 4),
-                      child: Icon(Icons.fiber_new, size: 18),
-                    ),
-                  if (t.copyCountRemaining != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Text('残り ${t.copyCountRemaining} 回'),
-                    ),
-                ],
-              ),
-              onTap: () => widget.onSelect(t, twoPane),
-              onLongPress: () => deleteRecordedTitle(
-                context: context,
-                ref: ref,
-                reg: reg,
-                title: t,
+        Widget titleRow(RecordedTitle t) => ListTile(
+          selected: t.id == widget.selectedId,
+          leading: _TitleLeading(reg: reg, title: t),
+          title: Text(t.title),
+          subtitle: Text(
+            '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+            '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
+            '${t.channelName != null ? ' ${t.channelName}' : ''}',
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (t.protectFlag) const Icon(Icons.lock, size: 16),
+              if (t.newFlag)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: Icon(Icons.fiber_new, size: 18),
+                ),
+              if (t.copyCountRemaining != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text('残り ${t.copyCountRemaining} 回'),
+                ),
+            ],
+          ),
+          onTap: () => widget.onSelect(t, twoPane),
+          onLongPress: () => deleteRecordedTitle(
+            context: context,
+            ref: ref,
+            reg: reg,
+            title: t,
+          ),
+        );
+        final Widget listView;
+        if (!grouped) {
+          listView = ListView.builder(
+            itemCount: view.length,
+            itemBuilder: (context, i) => titleRow(view[i]),
+          );
+        } else {
+          // Series folders (fork import): a folder renders as a
+          // header row; expanded, its episodes follow inline,
+          // indented. Singletons render as ordinary rows, so a
+          // list without series looks exactly as before.
+          final groups = groupRecordedTitles(view, sort: _sort);
+          final rows = <Widget>[];
+          for (final group in groups) {
+            if (!group.isFolder) {
+              rows.add(titleRow(group.titles.single));
+              continue;
+            }
+            final expanded = _expandedGroups.contains(group.key);
+            rows.add(
+              ListTile(
+                key: ValueKey('title-group-${group.key}'),
+                leading: Icon(
+                  expanded ? Icons.folder_open : Icons.folder_outlined,
+                ),
+                title: Text(group.label),
+                subtitle: Text('全 ${group.titles.length} 本'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (group.allProtected) const Icon(Icons.lock, size: 16),
+                    if (group.hasUnwatched)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4),
+                        child: Icon(Icons.fiber_new, size: 18),
+                      ),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                  ],
+                ),
+                onTap: () => setState(() {
+                  if (expanded) {
+                    _expandedGroups.remove(group.key);
+                  } else {
+                    _expandedGroups.add(group.key);
+                  }
+                }),
               ),
             );
-          },
-        );
+            if (expanded) {
+              for (final t in group.titles) {
+                rows.add(
+                  Padding(
+                    padding: const EdgeInsets.only(left: 32),
+                    child: titleRow(t),
+                  ),
+                );
+              }
+            }
+          }
+          listView = ListView(children: rows);
+        }
         if (!twoPane) return listView;
         RecordedTitle? selected;
         for (final t in view) {
@@ -1039,6 +1108,50 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     );
   }
 
+  /// The episode after [current] in its series folder, from
+  /// the loaded title list (fork import). The grouping runs
+  /// over the current snapshot; a title in no folder — or a
+  /// list that has not loaded — has no next episode.
+  RecordedTitle? _resolveFollowing(RecordedTitle current) {
+    final all = ref.read(titlesProvider(reg)).value?.titles;
+    if (all == null || all.isEmpty) return null;
+    for (final group in groupRecordedTitles(
+      all,
+      sort: TitleSortOrder.recordedOldest,
+    )) {
+      if (!group.isFolder) continue;
+      if (group.titles.any((t) => t.id == current.id)) {
+        return resolveNextEpisodeInSeries(
+          current: current,
+          groupTitles: group.titles,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// The player's next-episode starter (fork import): begins
+  /// [episode] at its head (autoplay never resumes — the
+  /// episode has not been watched yet in this sitting) and
+  /// resolves the episode after it, so a chain advances.
+  Future<NextEpisodePlayback?> _startNextEpisode(
+    WidgetRef ref,
+    RecordedTitle episode,
+  ) async {
+    if (episode.res.isEmpty) return null;
+    final engine = ref.read(deviceServicesProvider(reg)).playback;
+    if (!engine.isSupported) return null;
+    final res =
+        (_useMobile ? episode.mobileRes : episode.originalRes) ??
+        episode.res.first;
+    final session = await engine.startPlayback(episode, res);
+    return NextEpisodePlayback(
+      session: session,
+      title: episode,
+      followingEpisode: _resolveFollowing(episode),
+    );
+  }
+
   Future<void> _play(BuildContext context, WidgetRef ref) async {
     if (_starting) return;
     final engine = ref.read(deviceServicesProvider(reg)).playback;
@@ -1097,6 +1210,20 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
                 title.id,
                 durationSeconds: title.scheduledDurationSeconds ?? 0,
               ),
+          // Next-episode autoplay (fork import): the setting
+          // gates whether a next episode is offered at all; the
+          // player only ever sees an offered episode.
+          currentEpisode: title,
+          nextEpisode: ref.read(autoPlayNextEpisodeProvider)
+              ? _resolveFollowing(title)
+              : null,
+          onPlayNextEpisode: (episode) => _startNextEpisode(ref, episode),
+          onEpisodeCompleted: (finished) => reportResumePosition(
+            ref: ref,
+            reg: reg,
+            titleId: finished.id,
+            position: Duration.zero,
+          ),
         ),
         unsupportedSubject: '録画の再生',
       );

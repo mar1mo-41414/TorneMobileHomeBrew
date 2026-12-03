@@ -55,6 +55,15 @@ const List<FeatureCredit> featureCredits = [
         '消去できないため、非表示はこのアプリ内の表示だけの扱いです'
         '(失敗の記録そのものはどこにも消えません)。',
   ),
+  FeatureCredit(
+    name: 'シリーズのフォルダ表示と次の話の自動再生',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '録画一覧で、同じシリーズの録画を1つのフォルダにまとめて表示します'
+        '(一覧の「シリーズでまとめる」で切り替え)。再生が終わると、'
+        '同じシリーズの次の話を続けて再生します (設定の「次の話を自動再生」)。'
+        '再放送は再放送同士で数え、本放送の続きには数えません。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
