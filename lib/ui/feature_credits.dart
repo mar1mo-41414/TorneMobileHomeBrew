@@ -72,6 +72,15 @@ const List<FeatureCredit> featureCredits = [
         '到達性・B-CAS・チューナーの競合を確認し、必要に応じて'
         'そのチャンネルの受信レベルを測って原因の見当を表示します。',
   ),
+  FeatureCredit(
+    name: '全チャンネルミニ番組表',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        'TV 視聴中にツールバーのボタン (または G キー) で、全チャンネルの'
+        '「今」と「次」の番組を一覧表示します。番組を選ぶと番組表と'
+        '同じ詳細カードが開き、予約や、そのチャンネルへの切り替えが'
+        'できます。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

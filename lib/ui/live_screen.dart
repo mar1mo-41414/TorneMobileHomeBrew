@@ -19,14 +19,18 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
+import 'epg_reserved.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_title_badges.dart';
 import 'format.dart';
 import 'live_diagnostics.dart';
 import 'playback_launcher.dart';
+import 'player_mini_guide.dart';
 import 'player_screen.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
 import 'tv_focus.dart';
@@ -482,6 +486,8 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             live: true,
             zapTargets: zap?.targets,
             zapIndex: zap?.index ?? 0,
+            miniGuideReg: reg,
+            loadMiniGuide: () => _loadMiniGuideEntries(ref),
           );
         },
         unsupportedSubject: 'TV視聴',
@@ -496,6 +502,37 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     } finally {
       if (mounted) setState(() => _starting = false);
     }
+  }
+
+  /// Builds the mini guide's entries for the player
+  /// (player_mini_guide.dart): the three band guides with
+  /// the subchannel setting applied, as the guide screen
+  /// shows them, and the reservation index the schedules
+  /// share. A band whose guide fails to load contributes
+  /// nothing — the strip still shows the other bands.
+  Future<List<MiniGuideEntry>> _loadMiniGuideEntries(WidgetRef ref) async {
+    final showSubchannels = ref.read(showSubchannelsProvider);
+    final guides = <EpgGuide>[];
+    for (final provider in [
+      epgGuideProvider,
+      bsEpgGuideProvider,
+      csEpgGuideProvider,
+    ]) {
+      try {
+        final guide = await ref.read(provider(reg).future);
+        guides.add(guideWithSubchannelSetting(guide, showSubchannels));
+      } catch (_) {
+        // One band's failure leaves the others standing.
+      }
+    }
+    final schedules = await ref
+        .read(schedulesProvider(reg).future)
+        .catchError((_) => const <RecordSchedule>[]);
+    return buildMiniGuideEntries(
+      guides: guides,
+      now: DateTime.now(),
+      reservedIndex: EpgReservedIndex.fromSchedules(schedules),
+    );
   }
 
   /// The zap targets for viewing [channel] (channel
@@ -531,6 +568,11 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
           PlayerZapTarget(
             name: c.channelName ?? c.programTitle,
             start: () => engine.startLivePlayback(c, res),
+            serviceKey: zapServiceKey(
+              c.networkId,
+              c.transportStreamId,
+              c.serviceId,
+            ),
           ),
         );
       }
