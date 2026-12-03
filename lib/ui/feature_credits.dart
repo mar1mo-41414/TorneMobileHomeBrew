@@ -81,6 +81,15 @@ const List<FeatureCredit> featureCredits = [
         '同じ詳細カードが開き、予約や、そのチャンネルへの切り替えが'
         'できます。',
   ),
+  FeatureCredit(
+    name: '番組表のピンチ拡縮',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '番組表をピンチ (トラックパッドのピンチ含む) で拡縮できます。'
+        '拡縮は指の下の番組がその場に留まるようにスクロール位置を'
+        '合わせ直します。ドラッグでの移動は従来どおり両方向に'
+        '自由に動きます。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
