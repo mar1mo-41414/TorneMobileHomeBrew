@@ -243,6 +243,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.nextEpisode,
     this.onPlayNextEpisode,
     this.onEpisodeCompleted,
+    this.chase = false,
+    this.onChaseFollowNext,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -336,6 +338,20 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// final episode of a viewing goes through [onResumePosition]
   /// as usual instead.
   final void Function(RecordedTitle finished)? onEpisodeCompleted;
+
+  /// Chase playback (fork import): this viewing is of a
+  /// recording still in progress. The player shows the
+  /// recording state, offers no speed control (the policy
+  /// excludes it) and no resume reporting — the caller simply
+  /// withholds [onResumePosition] for a chase.
+  final bool chase;
+
+  /// When a chase viewing's recording ends, the caller can
+  /// start the following programme's chase (the same channel's
+  /// next slot, itself recording); the player then swaps to it
+  /// in place. Null — or a null answer — ends the viewing as an
+  /// ordinary completion.
+  final NextEpisodeStarter? onChaseFollowNext;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -651,7 +667,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             'live': widget.live,
             'positionSec': _lastPosition.inSeconds,
           });
-          if (_nextEpisode != null && !_nextDismissed && !_switchingNext) {
+          if (widget.chase &&
+              widget.onChaseFollowNext != null &&
+              !_switchingNext) {
+            unawaited(_followChaseNext());
+          } else if (_nextEpisode != null &&
+              !_nextDismissed &&
+              !_switchingNext) {
             unawaited(_switchToNextEpisode());
           }
         }
@@ -978,6 +1000,71 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // in flight; if the new channel already reached
       // playing in that window, take up the started state
       // the playing listener would have set.
+      if (_playingNow) {
+        _playing = true;
+        _watchdog?.cancel();
+      }
+    });
+  }
+
+  /// Continues a chase into the following programme (fork
+  /// import): the recording this viewing chased has ended, and
+  /// the caller's starter begins chasing the next slot's
+  /// recording. The swap follows the next-episode pattern; the
+  /// viewing stays a chase throughout.
+  Future<void> _followChaseNext() async {
+    final starter = widget.onChaseFollowNext;
+    final finished = _currentEpisode;
+    if (starter == null || finished == null || _switchingNext) return;
+    _switchingNext = true;
+    _diag(
+      DiagCategory.playback,
+      'player: chase: following into the next programme',
+    );
+    _ring('chase_follow');
+    try {
+      await _session.stop();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: chase follow: stop failed: $e');
+    }
+    if (!mounted) return;
+    final NextEpisodePlayback? started;
+    try {
+      started = await starter(finished);
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: chase follow: start failed: $e');
+      if (mounted) setState(() => _switchingNext = false);
+      return;
+    }
+    if (started == null) {
+      if (mounted) setState(() => _switchingNext = false);
+      return;
+    }
+    final playback = started;
+    if (!mounted) {
+      await playback.session.stop();
+      return;
+    }
+    _session = playback.session;
+    _watchdog?.cancel();
+    _watchdog = Timer(startTimeout, _onStartTimeout);
+    _stallTimer?.cancel();
+    _playing = false;
+    _playingNow = false;
+    _completed = false;
+    _bufferingSincePlaying = false;
+    setState(() {
+      _currentEpisode = playback.title;
+      _interrupted = false;
+      _interruptDetail = null;
+      _error = null;
+      _tracks = const Tracks();
+      _selectedTrack = const Track();
+    });
+    await _open();
+    if (!mounted) return;
+    setState(() {
+      _switchingNext = false;
       if (_playingNow) {
         _playing = true;
         _watchdog?.cancel();
@@ -1873,9 +1960,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       appBar: AppBar(
         title: _canZap
             ? _buildZapTitle(context)
+            : widget.chase
+            ? Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _currentEpisode?.title ?? widget.title,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Chip(
+                    avatar: Icon(
+                      Icons.fiber_manual_record,
+                      size: 14,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    label: const Text('録画中'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              )
             : Text(_currentEpisode?.title ?? widget.title),
         actions: [
-          if (canChangePlaybackSpeed(live: widget.live))
+          if (canChangePlaybackSpeed(live: widget.live, chase: widget.chase))
             PopupMenuButton<double>(
               tooltip: '再生速度',
               initialValue: _playbackRate,

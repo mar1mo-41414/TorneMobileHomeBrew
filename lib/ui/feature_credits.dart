@@ -64,6 +64,15 @@ const List<FeatureCredit> featureCredits = [
         '同じシリーズの次の話を続けて再生します (設定の「次の話を自動再生」)。'
         '再放送は再放送同士で数え、本放送の続きには数えません。',
   ),
+  FeatureCredit(
+    name: '追っかけ再生 (録画タイムシフト)',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '録画中の番組を、録画の先頭から再生できます。書き込みに追いつくと'
+        '少し待って続きから再開し、録画が終わるとそのまま最後まで再生します。'
+        '続く時間帯の番組が同じチャンネルで録画中なら、そちらへ続けて移ります。'
+        '追っかけ中は速度変更とシークはできず、視聴位置の記録も行いません。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

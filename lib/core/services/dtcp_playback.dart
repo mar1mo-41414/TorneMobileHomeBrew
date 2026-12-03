@@ -12,6 +12,7 @@ import '../diagnostics.dart';
 import '../dtcp/ake.dart';
 import '../dtcp/credential_store.dart';
 import '../dtcp/dtcp_crypto.dart';
+import '../dtcp/chase_resume.dart';
 import '../dtcp/dtcp_proxy.dart';
 import '../errors.dart';
 import '../playback_buffer.dart';
@@ -144,6 +145,7 @@ class DtcpPlaybackEngine implements PlaybackEngine {
     required SrmStore srmStore,
     this.diag = const DiagLog.none(),
     this.eventLog,
+    this.chaseStatusSource,
     this.autoReconnect = false,
     AkeConnectionFactory? akeConnectionFactory,
     AkeClient Function(DeviceCredentials credentials)? clientFactory,
@@ -176,6 +178,14 @@ class DtcpPlaybackEngine implements PlaybackEngine {
   /// wired one. Independent of [diag]: the ring records even
   /// while debug mode is off.
   final PlaybackEventSink? eventLog;
+
+  /// Samples a recording-in-progress title's current state for
+  /// chase playback (fork import): whether it is still being
+  /// recorded, its current size snapshot and its start. The app
+  /// wires the title catalog into this; without it, a chase
+  /// stream simply ends at the write head like any stream.
+  final Future<ChaseRecordingStatus?> Function(RecordedTitle title)?
+  chaseStatusSource;
 
   /// Whether the proxy recovers upstream drops automatically
   /// (plan 129): live streams reconnect with backoff and a
@@ -211,8 +221,15 @@ class DtcpPlaybackEngine implements PlaybackEngine {
       'res quality=${res.quality ?? '(none)'}; '
       'credentials -> HEAD -> AKE -> proxy',
     );
+    // Chase playback (fork import): a title still being
+    // recorded plays from its head while the unit keeps
+    // writing (plan 90). Its res carries no duration, so it is
+    // unseekable by construction; the proxy is told it is a
+    // chase, and resumes at the write head while the recording
+    // continues.
+    final isChase = title.recordingFlag;
     eventLog?.call('start', {
-      'kind': 'recorded',
+      'kind': isChase ? 'chase' : 'recorded',
       'quality': res.quality ?? 'none',
       'seekable': res.cleartextSize != null && res.duration != null,
     });
@@ -221,8 +238,10 @@ class DtcpPlaybackEngine implements PlaybackEngine {
     // back to the unseekable stream when either is missing.
     return _start(
       res,
-      seekTotalBytes: res.cleartextSize,
-      seekTotalDuration: res.duration,
+      seekTotalBytes: isChase ? null : res.cleartextSize,
+      seekTotalDuration: isChase ? null : res.duration,
+      isChaseRecording: isChase,
+      chaseTitle: isChase ? title : null,
     );
   }
 
@@ -248,6 +267,8 @@ class DtcpPlaybackEngine implements PlaybackEngine {
     int? seekTotalBytes,
     Duration? seekTotalDuration,
     bool isLive = false,
+    bool isChaseRecording = false,
+    RecordedTitle? chaseTitle,
   }) async {
     final stopwatch = Stopwatch()..start();
     var stage = 'credentials';
@@ -322,6 +343,10 @@ class DtcpPlaybackEngine implements PlaybackEngine {
         windowCapBytesOverride: bufferCapBytes,
         prefetchCapBytesOverride: bufferCapBytes,
         isLive: isLive,
+        isChaseRecording: isChaseRecording,
+        chaseStatusSource: isChaseRecording && chaseTitle != null
+            ? () async => chaseStatusSource?.call(chaseTitle)
+            : null,
         autoReconnect: autoReconnect,
         onReauthenticate: autoReconnect ? keySource.forceReauthenticate : null,
       );

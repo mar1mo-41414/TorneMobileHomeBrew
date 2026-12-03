@@ -22,6 +22,9 @@ void main() {
     test('recordings yes, live no', () {
       expect(canChangePlaybackSpeed(live: false), isTrue);
       expect(canChangePlaybackSpeed(live: true), isFalse);
+      // Chase playback (fork import) has no reservoir ahead of
+      // the write head either, so it is excluded like live.
+      expect(canChangePlaybackSpeed(live: false, chase: true), isFalse);
     });
   });
 

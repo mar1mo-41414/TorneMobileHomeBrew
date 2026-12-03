@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
+import '../core/dtcp/chase_resume.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
@@ -539,22 +540,41 @@ DeviceServices assembleDeviceServices(
       cacheHost: reg.host,
     ),
   );
+  final catalog = SoapTitleCatalogService(
+    soap: soap,
+    xsrsControlUrl: xsrs,
+    webApi: plain,
+    metadata: metadata,
+    pvrControlUrl: pvr,
+  );
   return DeviceServices(
     deviceInfo: WebApiDeviceInfoService(plain),
     settings: WebApiSettingsService(authed),
     schedules: SoapScheduleService(soap: soap, controlUrl: xsrs),
-    titles: SoapTitleCatalogService(
-      soap: soap,
-      xsrsControlUrl: xsrs,
-      webApi: plain,
-      metadata: metadata,
-      pvrControlUrl: pvr,
-    ),
+    titles: catalog,
     metadata: metadata,
     live: DlnaLiveCatalogService(metadata: metadata),
     playback: DtcpPlaybackEngine(
       bufferSecondsSource: bufferSecondsSource,
       eventLog: eventLog,
+      chaseStatusSource: (title) async {
+        // Chase playback state (fork import): the catalog's
+        // fresh list carries the title's current recording
+        // flag and growing size snapshot.
+        final titles = await catalog.listTitles(withMetadata: false);
+        for (final t in titles) {
+          if (t.id == title.id) {
+            return ChaseRecordingStatus(
+              stillRecording: t.recordingFlag,
+              cleartextSize: t.res.isEmpty
+                  ? null
+                  : (t.originalRes ?? t.res.first).cleartextSize,
+              scheduledStart: t.scheduledStart ?? title.scheduledStart,
+            );
+          }
+        }
+        return const ChaseRecordingStatus(stillRecording: false);
+      },
       autoReconnect: Platform.isAndroid,
       credentialStore: credentialStore ?? SecureCredentialStore(),
       srmStore:

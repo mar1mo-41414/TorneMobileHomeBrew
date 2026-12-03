@@ -68,6 +68,7 @@ import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
+import 'player_chase_policy.dart';
 import 'player_next_episode_policy.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
@@ -1075,7 +1076,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
         FilledButton.icon(
           onPressed: _starting ? null : () => _play(context, ref),
           icon: const Icon(Icons.play_arrow),
-          label: const Text('再生'),
+          label: Text(title.recordingFlag ? '追っかけ再生' : '再生'),
         ),
         // The credential note shows only while no pair is
         // imported (plan 86.2): as a permanent fixture it told
@@ -1152,6 +1153,32 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     );
   }
 
+  /// The player's chase follow-on starter (fork import):
+  /// re-reads the title list, finds the following programme on
+  /// the same channel that is itself recording, and starts
+  /// chasing it. A stale snapshot would miss a recording that
+  /// began after the list loaded, so the list is re-fetched
+  /// here rather than read from the provider.
+  Future<NextEpisodePlayback?> _startChaseFollow(
+    WidgetRef ref,
+    RecordedTitle finished,
+  ) async {
+    final services = ref.read(deviceServicesProvider(reg));
+    final List<RecordedTitle> titles;
+    try {
+      titles = await services.titles.listTitles(withMetadata: false);
+    } catch (_) {
+      return null;
+    }
+    final next = nextChaseTitle(current: finished, titles: titles);
+    if (next == null || next.res.isEmpty) return null;
+    if (!services.playback.isSupported) return null;
+    final res =
+        (_useMobile ? next.mobileRes : next.originalRes) ?? next.res.first;
+    final session = await services.playback.startPlayback(next, res);
+    return NextEpisodePlayback(session: session, title: next);
+  }
+
   Future<void> _play(BuildContext context, WidgetRef ref) async {
     if (_starting) return;
     final engine = ref.read(deviceServicesProvider(reg)).playback;
@@ -1168,8 +1195,9 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     // Resume (plan 86): a title the viewer stopped midway offers
     // its recorded position. Ask before starting — beginning a
     // session is the expensive step, and the choice belongs
-    // before it, not after.
-    var initialStart = resumeStartOf(title);
+    // before it, not after. A recording in progress offers no
+    // resume (plan 90): a chase always starts at the head.
+    var initialStart = title.recordingFlag ? null : resumeStartOf(title);
     if (initialStart != null) {
       final resume = await showResumeChoiceDialog(context, initialStart);
       if (!context.mounted) return;
@@ -1193,12 +1221,18 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           // there for the next viewing — in this app or in
           // the official client — and the loaded list follows
           // the report at once (plan 104 follow-up).
-          onResumePosition: (position) => reportResumePosition(
-            ref: ref,
-            reg: reg,
-            titleId: title.id,
-            position: position,
-          ),
+          // A chase viewing reports no resume position (plan
+          // 90): the resume write's meaning for a title still
+          // being recorded is unmeasured, so the callback is
+          // withheld rather than guessed at.
+          onResumePosition: title.recordingFlag
+              ? null
+              : (position) => reportResumePosition(
+                  ref: ref,
+                  reg: reg,
+                  titleId: title.id,
+                  position: position,
+                ),
           // The chapter points load as the player opens
           // (plan 112); the service validates them against
           // the listed duration, and an empty answer leaves
@@ -1212,9 +1246,15 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
               ),
           // Next-episode autoplay (fork import): the setting
           // gates whether a next episode is offered at all; the
-          // player only ever sees an offered episode.
+          // player only ever sees an offered episode. A chase
+          // takes the follow-on path below instead.
           currentEpisode: title,
-          nextEpisode: ref.read(autoPlayNextEpisodeProvider)
+          chase: title.recordingFlag,
+          onChaseFollowNext: title.recordingFlag
+              ? (finished) => _startChaseFollow(ref, finished)
+              : null,
+          nextEpisode:
+              !title.recordingFlag && ref.read(autoPlayNextEpisodeProvider)
               ? _resolveFollowing(title)
               : null,
           onPlayNextEpisode: (episode) => _startNextEpisode(ref, episode),
