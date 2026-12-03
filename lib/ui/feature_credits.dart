@@ -170,6 +170,17 @@ const List<FeatureCredit> featureCredits = [
         '自動接続や起動を案内します。接続が回復したら、古い接続を捨てて'
         '情報を取り直します。設定画面から Tailscale アプリを開くこともできます。',
   ),
+  FeatureCredit(
+    name: 'ニコニコ実況オーバーレイ',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        '視聴・再生中の映像にニコニコ実況のコメントを重ねて表示します。'
+        'コメントは NX-Jikkyo (ニコニコ実況の互換ミラー) から取得し、'
+        '録画再生では過去ログを再生位置に同期させます。'
+        '初期状態はオフで、設定または再生画面から有効にできます。'
+        '取り込みにあたり、同期オフセットを設定として永続化する形に変え、'
+        'Live の遅延補正には本家の再生バッファ設定を加算するようにしました。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

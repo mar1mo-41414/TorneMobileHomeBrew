@@ -1611,11 +1611,40 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
             titleId: finished.id,
             position: Duration.zero,
           ),
+          // The Jikkyo past-log sync (plan 176) keys on the
+          // recording's broadcast window; a title without a
+          // listed start or duration has no window to sync
+          // against and offers no overlay.
+          jikkyoRecorded: _jikkyoRecordedFor(title),
         ),
         unsupportedSubject: '録画の再生',
       );
     } finally {
       if (mounted) setState(() => _starting = false);
     }
+  }
+
+  /// The Jikkyo past-log source for a recording
+  /// (plan 176): the channel identity the XSRS listing
+  /// carries (broadcasting type + service id) and the DIDL
+  /// channel name, with the broadcast window the archive
+  /// sync keys on. Null when the listing gives no start or
+  /// no duration — the archive cannot be queried without
+  /// both, so the player offers no overlay for such a
+  /// title.
+  JikkyoRecordedSource? _jikkyoRecordedFor(RecordedTitle title) {
+    final start = title.scheduledStart;
+    final duration = title.scheduledDurationSeconds;
+    if (start == null || duration == null || duration <= 0) return null;
+    final channel = title.channel;
+    return JikkyoRecordedSource(
+      channel: JikkyoChannelSource(
+        broadcastingType: channel?.broadcastingType,
+        serviceId: channel?.serviceId,
+        channelName: title.channelName,
+      ),
+      scheduledStart: start,
+      durationSeconds: duration,
+    );
   }
 }

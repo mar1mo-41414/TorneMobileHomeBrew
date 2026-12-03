@@ -491,6 +491,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             // The freeze recovery's restart route (plan
             // 175): the same start this viewing ran.
             liveRestart: () => engine.startLivePlayback(channel, res),
+            jikkyoLive: _jikkyoSourceFor(channel),
           );
         },
         unsupportedSubject: 'TV視聴',
@@ -576,6 +577,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
               c.transportStreamId,
               c.serviceId,
             ),
+            jikkyoSource: _jikkyoSourceFor(c),
           ),
         );
       }
@@ -584,4 +586,20 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     }
     return null;
   }
+
+  /// The Jikkyo channel source for a live channel
+  /// (plan 176): what the comment overlay's channel mapping
+  /// reads — the band, the (network, service) identity and
+  /// the station name the DIDL listing carries, plus the
+  /// programme on air for the mismatch check. The DIDL
+  /// channel number is not the remote-control key number
+  /// (see LiveChannel.channelNr), so it is not offered to
+  /// the mapper's remote-key fallback.
+  JikkyoChannelSource _jikkyoSourceFor(LiveChannel c) => JikkyoChannelSource(
+    bandId: c.bandId,
+    networkId: c.networkId,
+    serviceId: c.serviceId,
+    channelName: c.channelName,
+    programTitle: c.programTitle,
+  );
 }

@@ -385,6 +385,156 @@ final videoHwdecModeProvider =
       VideoHwdecModeNotifier.new,
     );
 
+/// The Niconico Jikkyo overlay's master switch (plan 176):
+/// whether viewings show the comment overlay. Default off —
+/// the feature is opt-in, and the player screen's own toggle
+/// and the settings screen's switch both read and write this
+/// one value, so a viewing starts the way the last one left
+/// it. The display and mapping settings live in
+/// [jikkyoSettingsProvider].
+class JikkyoEnabledNotifier extends Notifier<bool> {
+  static const _key = 'jikkyo_enabled';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty || raw == null) return;
+      final restored = raw == 'true';
+      if (restored != state) {
+        state = restored;
+      }
+    });
+    return false;
+  }
+
+  Future<void> set(bool enabled) async {
+    _dirty = true;
+    state = enabled;
+    await ref.read(keyValueStoreProvider).write(_key, '$enabled');
+  }
+}
+
+final jikkyoEnabledProvider = NotifierProvider<JikkyoEnabledNotifier, bool>(
+  JikkyoEnabledNotifier.new,
+);
+
+/// The Niconico Jikkyo display and mapping settings
+/// (plan 176), persisted as one JSON value (see
+/// JikkyoSettings for the shape and its field-by-field
+/// restore). The restore is guarded the way the Nasuka
+/// notifiers' is: a value the viewer changed before the
+/// stored one landed is never overwritten by it.
+class JikkyoSettingsNotifier extends Notifier<JikkyoSettings> {
+  static const _key = 'jikkyo_settings';
+  bool _dirty = false;
+
+  @override
+  JikkyoSettings build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty || raw == null || raw.isEmpty) return;
+      final restored = JikkyoSettings.fromJsonString(raw);
+      if (restored != state) {
+        state = restored;
+      }
+    });
+    return JikkyoSettings.defaults;
+  }
+
+  Future<void> _update(JikkyoSettings next) async {
+    if (next == state) return;
+    _dirty = true;
+    state = next;
+    await ref.read(keyValueStoreProvider).write(_key, next.toJsonString());
+  }
+
+  Future<void> setOpacity(int opacityPercent) {
+    if (!jikkyoOpacityOptions.contains(opacityPercent)) {
+      return Future.value();
+    }
+    return _update(state.copyWith(opacityPercent: opacityPercent));
+  }
+
+  Future<void> setTextSize(JikkyoTextSizePreset size) =>
+      _update(state.copyWith(textSize: size));
+
+  Future<void> setSpeed(JikkyoSpeedPreset speed) =>
+      _update(state.copyWith(speed: speed));
+
+  Future<void> setMaxConcurrent(int count) {
+    if (!jikkyoMaxConcurrentOptions.contains(count)) {
+      return Future.value();
+    }
+    return _update(state.copyWith(maxConcurrentComments: count));
+  }
+
+  Future<void> setAvoidSubtitleArea(bool avoid) =>
+      _update(state.copyWith(avoidSubtitleArea: avoid));
+
+  Future<void> setLiveDelaySeconds(int seconds) {
+    if (!jikkyoLiveDelayOptions.contains(seconds)) {
+      return Future.value();
+    }
+    return _update(state.copyWith(liveDelaySeconds: seconds));
+  }
+
+  Future<void> setManualOffsetSeconds(int seconds) => _update(
+    state.copyWith(manualOffsetSeconds: clampJikkyoManualOffset(seconds)),
+  );
+
+  Future<void> setForceWhiteText(bool enabled) =>
+      _update(state.copyWith(forceWhiteText: enabled));
+
+  Future<void> setHideFixedComments(bool enabled) =>
+      _update(state.copyWith(hideFixedComments: enabled));
+
+  Future<void> addNgWord(String word) => _update(state.withAddedNgWord(word));
+
+  Future<void> removeNgWord(String word) => _update(state.withoutNgWord(word));
+
+  Future<void> clearNgWords() => _update(state.withoutAllNgWords());
+
+  Future<void> setChannelOverride(
+    String key,
+    String jkIdOrOff, {
+    String? label,
+  }) => _update(state.withChannelOverride(key, jkIdOrOff, label: label));
+
+  Future<void> removeChannelOverride(String key) =>
+      _update(state.withoutChannelOverride(key));
+
+  Future<void> clearChannelOverrides() =>
+      _update(state.withoutAllChannelOverrides());
+
+  Future<void> resetDefaults() async {
+    if (state == JikkyoSettings.defaults) return;
+    _dirty = true;
+    state = JikkyoSettings.defaults;
+    await ref.read(keyValueStoreProvider).write(_key, state.toJsonString());
+  }
+}
+
+final jikkyoSettingsProvider =
+    NotifierProvider<JikkyoSettingsNotifier, JikkyoSettings>(
+      JikkyoSettingsNotifier.new,
+    );
+
+/// The NX-Jikkyo client (plan 176): one for the app, shared
+/// by every viewing's comment session. Disposed with the
+/// provider scope; a viewing's own connection is separate
+/// (see JikkyoPlaybackController).
+final jikkyoClientProvider = Provider<JikkyoClient>((ref) {
+  final client = NxJikkyoClient();
+  ref.onDispose(client.dispose);
+  return client;
+});
+
 /// The app store directory (file stores and the debug log
 /// destination, plan 28; location rule in plan 47).
 /// The bootstrap overrides this with the real directory; null in

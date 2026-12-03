@@ -26,6 +26,7 @@ import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
+import 'jikkyo_settings_screen.dart';
 import 'nasuka_speech_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'tv_focus.dart';
@@ -293,6 +294,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // the tile itself renders nothing while the Tailscale
           // app is absent.
           if (Platform.isAndroid) const TailscaleLaunchTile(),
+          // The Niconico Jikkyo overlay (plan 176): off by
+          // default, switched here or from the player; the
+          // detail screen carries the look, timing and
+          // mapping settings.
+          SwitchListTile(
+            title: const Text('ニコニコ実況'),
+            subtitle: const Text('視聴・再生中の画面にニコニコ実況のコメントを表示します'),
+            value: ref.watch(jikkyoEnabledProvider),
+            onChanged: (value) =>
+                ref.read(jikkyoEnabledProvider.notifier).set(value),
+          ),
+          ListTile(
+            title: const Text('ニコニコ実況の表示設定'),
+            subtitle: Text(ref.watch(jikkyoSettingsProvider).summaryLabel),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => const JikkyoSettingsScreen(),
+              ),
+            ),
+          ),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
