@@ -262,7 +262,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // (plan 139): the failure it answers is Android
           // hardware's, and the desktop builds are out of
           // scope (see player_hwdec_policy.dart).
-          const PlaybackBufferSetting(),
           if (Platform.isAndroid) const VideoHwdecSetting(),
           SwitchListTile(
             title: const Text('次の話を自動再生'),
