@@ -179,6 +179,19 @@
 /// or all decoding — off a hardware path that never
 /// produces a picture; it is applied before open, alongside
 /// the cache mode.
+///
+/// Plan 175: live timeshift on the proxy bank. While the
+/// viewer pauses, the proxy keeps banking the stream up to
+/// the playback buffer setting's cap (plan 126); the bank's
+/// measured depth is the lag behind the live edge, shown in
+/// the header once it passes the engage line. Resuming
+/// drains the bank at the stepped catch-up rates (see
+/// player_live_timeshift_policy). And a live picture that
+/// stops advancing while it should be playing — the silent
+/// freeze the fork's mod.12 measured — is recovered by
+/// restarting the session at the edge, a bounded number of
+/// times, before the plan-80 interruption notice takes
+/// over.
 library;
 
 import 'dart:async';
@@ -199,6 +212,7 @@ import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
+import 'player_live_timeshift_policy.dart';
 import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
 import 'player_seek_policy.dart';
@@ -237,6 +251,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.loadChapters,
     this.zapTargets,
     this.zapIndex = 0,
+    this.liveRestart,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -307,6 +322,17 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// Where [zapTargets] starts: the index of the channel
   /// [session] is playing.
   final int zapIndex;
+
+  /// Starts a fresh session for the channel this screen is
+  /// viewing (live viewing only, plan 175): the freeze
+  /// recovery's restart route — the same start the live
+  /// list ran for this screen's own session. A fresh
+  /// session's stream starts at the live edge, which is
+  /// where a frozen playback re-syncs to. Null (recordings;
+  /// a live caller without a restart route) disables the
+  /// automatic re-sync: a freeze then surfaces through the
+  /// plan-80 interruption notice alone.
+  final Future<PlaybackSession> Function()? liveRestart;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -480,6 +506,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// to land, so two opens never race on the one player.
   bool _opening = false;
 
+  /// Live timeshift state (plan 175; see
+  /// player_live_timeshift_policy.dart): the once-a-second
+  /// watch, the lag behind the live edge as the proxy's
+  /// bank reports it, the catch-up rate in force, and the
+  /// freeze watch's bookkeeping.
+  Timer? _liveTimer;
+  double? _liveLagSeconds;
+  int _liveLagDisplaySeconds = -1;
+  double _liveCatchUpRate = 1.0;
+  bool _autoCatchUp = true;
+  bool _bufferingNow = false;
+  DateTime? _lastPositionAdvanceAt;
+  Duration _lastAdvancePosition = Duration.zero;
+  int _liveAutoResyncs = 0;
+
   /// Whether channel movement is offered (see
   /// player_zap_policy).
   bool get _canZap =>
@@ -573,6 +614,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _subscriptions.add(
       _player.stream.buffering.listen((buffering) {
         _diag(DiagCategory.playback, 'player: buffering=$buffering');
+        _bufferingNow = buffering;
         if (_playingNow) {
           // Buffering while mpv is trying to play is the
           // signature the plan-78 stalls left just before
@@ -591,6 +633,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _subscriptions.add(
       _player.stream.position.listen((position) {
         _lastPosition = position;
+        // The freeze watch's heartbeat (plan 175): any
+        // movement of the position is an advance.
+        if (position != _lastAdvancePosition) {
+          _lastAdvancePosition = position;
+          _lastPositionAdvanceAt = DateTime.now();
+        }
       }),
     );
     _subscriptions.add(
@@ -683,6 +731,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
       }),
     );
+    if (widget.live) {
+      _liveTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _onLiveTick(),
+      );
+    }
     _observeSeekable();
     _open();
     _loadChapters();
@@ -889,6 +943,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _playingNow = false;
     _completed = false;
     _bufferingSincePlaying = false;
+    _bufferingNow = false;
+    // The new channel starts at the live edge: the
+    // timeshift state and the freeze-recovery count begin
+    // clean with it (plan 175).
+    _liveAutoResyncs = 0;
+    _resetLiveTimeshiftState();
     setState(() {
       _zapIndex = index;
       _interrupted = false;
@@ -905,6 +965,203 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // in flight; if the new channel already reached
       // playing in that window, take up the started state
       // the playing listener would have set.
+      if (_playingNow) {
+        _playing = true;
+        _watchdog?.cancel();
+      }
+    });
+  }
+
+  /// The once-a-second live watch (plan 175): refreshes
+  /// the lag the header chip shows from the session's bank
+  /// probe, drives the automatic catch-up rate, and runs
+  /// the freeze watch. The timer only runs for live
+  /// viewing; recorded playback never starts it.
+  void _onLiveTick() {
+    if (!mounted) return;
+    // A session that has played a full minute of content
+    // earns the freeze-recovery count back.
+    if (_liveAutoResyncs > 0 && _lastPosition >= liveFreezeResetPlayback) {
+      _liveAutoResyncs = 0;
+    }
+    final lag = switch (_session) {
+      LiveBankProbe probe => probe.liveBankSeconds,
+      _ => null,
+    };
+    _liveLagSeconds = lag;
+    final displaySeconds = lag?.floor() ?? -1;
+    if (displaySeconds != _liveLagDisplaySeconds) {
+      _liveLagDisplaySeconds = displaySeconds;
+      setState(() {});
+    }
+    // The catch-up follows the bank while the picture is
+    // this screen's to drive: not during a swap, and not
+    // while an interruption or an error owns the screen.
+    if (!_zapping && !_opening && _error == null && !_interrupted) {
+      if (_playingNow && lag != null) {
+        final target = liveCatchUpTargetRate(
+          lagSeconds: lag,
+          currentRate: _liveCatchUpRate,
+          autoCatchUpEnabled: _autoCatchUp,
+        );
+        if (target != _liveCatchUpRate) {
+          unawaited(_applyLiveCatchUpRate(target));
+        }
+      } else if (_bufferingNow && _liveCatchUpRate > 1.0) {
+        // The bank ran dry under the catch-up: the viewer
+        // is back at the live edge — or the source stalled,
+        // which the plan-129 reconnect owns. Either way the
+        // rate's work is done.
+        unawaited(_applyLiveCatchUpRate(1.0));
+      }
+    }
+    // The freeze watch.
+    final lastAdvance = _lastPositionAdvanceAt;
+    if (lastAdvance == null) return;
+    final action = liveFreezeAction(
+      live: widget.live,
+      playingNow: _playingNow,
+      bufferingNow: _bufferingNow,
+      interrupted: _interrupted,
+      hasError: _error != null,
+      swapInFlight: _zapping || _opening,
+      sincePositionAdvance: DateTime.now().difference(lastAdvance),
+      autoResyncsUsed: _liveAutoResyncs,
+    );
+    switch (action) {
+      case LiveFreezeAction.resync:
+        unawaited(_resyncLiveToEdge());
+      case LiveFreezeAction.giveUp:
+        _diag(
+          DiagCategory.playback,
+          'player: live position still frozen after '
+          '$liveFreezeMaxAutoResyncs automatic re-syncs; '
+          'showing the interruption notice (plan 175)',
+        );
+        setState(() => _interrupted = true);
+      case LiveFreezeAction.none:
+        break;
+    }
+  }
+
+  /// Applies the live catch-up rate (plan 175): the
+  /// automatic counterpart of [_selectPlaybackRate], kept
+  /// in its own field so the recorded speed menu's rate is
+  /// never the live rate's business.
+  Future<void> _applyLiveCatchUpRate(double rate) async {
+    if (rate == _liveCatchUpRate) return;
+    _diag(
+      DiagCategory.playback,
+      'player: live catch-up rate -> ${playbackSpeedLabel(rate)} '
+      '(lag ${_liveLagSeconds?.toStringAsFixed(1)}s)',
+    );
+    if (mounted) setState(() => _liveCatchUpRate = rate);
+    try {
+      await _player.setRate(rate);
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: live catch-up rate failed: $e');
+    }
+  }
+
+  /// The header chip's tap (plan 175): turns the automatic
+  /// catch-up off or back on. Turning it off returns the
+  /// rate to 1.0 at once; the lag itself stays — the bank
+  /// is still there, draining at the normal rate.
+  void _toggleAutoCatchUp() {
+    setState(() => _autoCatchUp = !_autoCatchUp);
+    _diag(
+      DiagCategory.playback,
+      'player: live auto catch-up ${_autoCatchUp ? 'on' : 'off'} '
+      '(user toggle)',
+    );
+    if (!_autoCatchUp && _liveCatchUpRate != 1.0) {
+      unawaited(_applyLiveCatchUpRate(1.0));
+    }
+  }
+
+  /// Resets the timeshift state for a fresh live session
+  /// (a channel switch, a freeze re-sync): the new stream
+  /// starts at the live edge, so the lag clears and the
+  /// rate returns to 1.0.
+  void _resetLiveTimeshiftState() {
+    _liveLagSeconds = null;
+    _liveLagDisplaySeconds = -1;
+    _lastPositionAdvanceAt = null;
+    _lastAdvancePosition = Duration.zero;
+    if (_liveCatchUpRate != 1.0) {
+      unawaited(_applyLiveCatchUpRate(1.0));
+    }
+  }
+
+  /// The freeze recovery (plan 175): restart the live
+  /// session so playback resumes at the live edge. A fresh
+  /// session's stream starts at the edge by construction —
+  /// the proxy's stream cannot be rewound to it — so the
+  /// recovery is the channel switch's swap with the same
+  /// channel's own start, and it runs under the switch's
+  /// in-flight flag: input and the stream listeners hold
+  /// back exactly as during a zap.
+  Future<void> _resyncLiveToEdge() async {
+    final restart = widget.liveRestart;
+    if (restart == null || _zapping || _opening) return;
+    _liveAutoResyncs++;
+    _diag(
+      DiagCategory.playback,
+      'player: live position frozen for '
+      '${liveFreezeResyncThreshold.inSeconds} seconds; re-syncing '
+      'to the live edge with a fresh session '
+      '(attempt $_liveAutoResyncs of $liveFreezeMaxAutoResyncs)',
+    );
+    setState(() => _zapping = true);
+    try {
+      await _session.stop();
+    } catch (e) {
+      _diag(
+        DiagCategory.playback,
+        'player: resync: old session stop failed: $e',
+      );
+    }
+    if (!mounted) return;
+    final PlaybackSession newSession;
+    try {
+      newSession = await restart();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: resync: start failed: $e');
+      if (mounted) {
+        setState(() {
+          _zapping = false;
+          _error = '$e';
+        });
+      }
+      return;
+    }
+    if (!mounted) {
+      await newSession.stop();
+      return;
+    }
+    _session = newSession;
+    // The restarted channel starts the way the first one
+    // did, as in _zapTo.
+    _watchdog?.cancel();
+    _watchdog = Timer(startTimeout, _onStartTimeout);
+    _stallTimer?.cancel();
+    _playing = false;
+    _playingNow = false;
+    _completed = false;
+    _bufferingSincePlaying = false;
+    _bufferingNow = false;
+    _resetLiveTimeshiftState();
+    setState(() {
+      _interrupted = false;
+      _interruptDetail = null;
+      _error = null;
+      _tracks = const Tracks();
+      _selectedTrack = const Track();
+    });
+    await _open();
+    if (!mounted) return;
+    setState(() {
+      _zapping = false;
       if (_playingNow) {
         _playing = true;
         _watchdog?.cancel();
@@ -1589,6 +1846,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       [
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
+        (name: 'live timer', run: () => _liveTimer?.cancel()),
         (name: 'wakelock', run: () => _wakelockSession.release()),
         (
           name: 'subscriptions',
@@ -1697,6 +1955,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       appBar: AppBar(
         title: _canZap ? _buildZapTitle(context) : Text(widget.title),
         actions: [
+          // The live lag and the catch-up state (plan 175):
+          // shown once the viewer is behind the live edge
+          // past the engage line, or while a catch-up is
+          // running. The tap turns the automatic catch-up
+          // off or back on.
+          if (widget.live &&
+              _liveLagSeconds != null &&
+              (_liveLagSeconds! >= liveCatchUpEngageSeconds ||
+                  _liveCatchUpRate > 1.0))
+            TextButton.icon(
+              onPressed: _toggleAutoCatchUp,
+              icon: Icon(_autoCatchUp ? Icons.fast_forward : Icons.schedule),
+              label: Text(
+                _liveCatchUpRate > 1.0
+                    ? '${liveLagLabel(_liveLagSeconds!)} '
+                          '${playbackSpeedLabel(_liveCatchUpRate)}'
+                    : liveLagLabel(_liveLagSeconds!),
+              ),
+            ),
           if (canChangePlaybackSpeed(live: widget.live))
             PopupMenuButton<double>(
               tooltip: '再生速度',

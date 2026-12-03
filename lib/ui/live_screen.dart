@@ -470,6 +470,9 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             live: true,
             zapTargets: zap?.targets,
             zapIndex: zap?.index ?? 0,
+            // The freeze recovery's restart route (plan
+            // 175): the same start this viewing ran.
+            liveRestart: () => engine.startLivePlayback(channel, res),
           );
         },
         unsupportedSubject: 'TV視聴',

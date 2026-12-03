@@ -593,6 +593,97 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 60)));
   });
 
+  group('live bank measurement (plan 175)', () {
+    test('the pump banks plaintext ahead of the player and the '
+        'bank depth reads in seconds of content', () async {
+      // Nine 64 KiB packets, served in slices over ~1.8 s
+      // so the production rate can be sampled. The ninth
+      // packet is a trailer: the drain below reads the
+      // first eight packets' worth and leaves the ninth
+      // banked, so the read never waits on the tail of an
+      // open stream.
+      final plains = [for (var i = 0; i < 9; i++) pattern(64 * 1024, 40 + i)];
+      final wire = Uint8List.fromList([
+        for (final plain in plains)
+          ...buildPcpPacket(
+            exchangeKey: exchangeKey,
+            label: label,
+            encryptionMode: encryptionMode,
+            nonce: nonce,
+            plaintext: plain,
+          ),
+      ]);
+      final totalPlain = 8 * 64 * 1024;
+      final totalAll = plains.fold<int>(0, (sum, p) => sum + p.length);
+      final source = ScriptedLiveSource((request, attempt) async {
+        if (attempt > 1) {
+          // The reconnect after the clean end must not
+          // produce a second copy: hang the attempt open.
+          await Future<void>.delayed(const Duration(minutes: 1));
+          return;
+        }
+        request.response.statusCode = HttpStatus.ok;
+        const slice = 64 * 1024;
+        for (var offset = 0; offset < wire.length; offset += slice) {
+          final end = offset + slice > wire.length
+              ? wire.length
+              : offset + slice;
+          request.response.add(wire.sublist(offset, end));
+          await request.response.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        await request.response.close();
+      });
+      await source.start();
+      final fetcher = DtcpMediaFetcher();
+      final proxy = await DtcpProxy.start(
+        contentUrl: source.url,
+        keyForLabel: (_) async => exchangeKey,
+        fetcher: fetcher,
+        isLive: true,
+        autoReconnect: true,
+        reconnectBackoff: testBackoff,
+      );
+      final client = HttpClient();
+      try {
+        // Nothing reads the stream yet: everything the
+        // pump produces banks in the queue.
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        while (proxy.bankedPlainBytes < totalAll &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(proxy.bankedPlainBytes, totalAll);
+        final rate = proxy.productionBytesPerSecond;
+        expect(rate, isNotNull);
+        expect(rate!, greaterThan(100 * 1024));
+        final seconds = proxy.liveBankSeconds;
+        expect(seconds, isNotNull);
+        // The depth is the bank at the measured rate:
+        // consistent with the counters by construction,
+        // and in the serving window's ballpark.
+        expect(seconds!, closeTo(totalAll / rate, 0.001));
+        expect(seconds, greaterThan(0.5));
+        expect(seconds, lessThan(10));
+        // Draining the bank serves the banked content in
+        // order: the first eight packets come out exactly,
+        // and the trailer packet stays banked.
+        final request = await client.getUrl(proxy.uri);
+        final response = await request.close();
+        final received = await readExactly(response, totalPlain);
+        expect(
+          received,
+          Uint8List.fromList([for (final p in plains.take(8)) ...p]),
+        );
+      } finally {
+        client.close(force: true);
+        await proxy.stop();
+        fetcher.close();
+        await source.stop();
+      }
+    }, timeout: const Timeout(Duration(seconds: 90)));
+  });
+
   group('seekable resume (plan 129)', () {
     const total = 480000; // 20 s at the fake's 24000 B/s.
 

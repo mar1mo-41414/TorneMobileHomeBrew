@@ -309,7 +309,7 @@ class DtcpPlaybackEngine implements PlaybackEngine {
   }
 }
 
-class _DtcpPlaybackSession implements PlaybackSession {
+class _DtcpPlaybackSession implements PlaybackSession, LiveBankProbe {
   _DtcpPlaybackSession(this._proxy, this._keySource, this._fetcher);
 
   final DtcpProxy _proxy;
@@ -319,6 +319,11 @@ class _DtcpPlaybackSession implements PlaybackSession {
 
   @override
   Uri get mediaUri => _proxy.uri;
+
+  /// The proxy's live bank depth (plan 175); the proxy
+  /// itself answers null outside live viewing.
+  @override
+  double? get liveBankSeconds => _proxy.liveBankSeconds;
 
   @override
   Future<void> stop() async {

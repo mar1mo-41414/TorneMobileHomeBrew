@@ -199,6 +199,21 @@ abstract interface class PlaybackSession {
   Future<void> stop();
 }
 
+/// An optional session capability (plan 175): a live
+/// session whose playback path banks content ahead of the
+/// player reports the bank's depth in seconds — how far
+/// behind the live edge the viewer currently is. The player
+/// screen reads it to show the timeshift state and to drive
+/// the automatic catch-up. Sessions that cannot report it —
+/// and every recorded session — simply do not implement
+/// this.
+abstract interface class LiveBankProbe {
+  /// Seconds of live content banked ahead of the play
+  /// position, or null when no estimate is available yet
+  /// (the production rate is still unmeasured).
+  double? get liveBankSeconds;
+}
+
 /// Playback boundary (plan 5.7). v1 shipped only the stub, which
 /// reports [NasneErrorCategory.unsupported]; Phase 5 substitutes
 /// the DTCP-IP engine (plan 26) behind the same boundary.

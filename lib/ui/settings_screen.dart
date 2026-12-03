@@ -644,6 +644,8 @@ class PlaybackBufferSetting extends ConsumerWidget {
           Text(
             '再生位置より先の内容をためておく量です。回線が不安定な環境では、'
             '大きくすると途切れにくくなります。大きくするほどメモリの使用量が増えます。'
+            'TV 視聴では、この量が一時停止でためられる長さ'
+            '(タイムシフト) の上限にもなります。'
             '次の再生から反映されます。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
