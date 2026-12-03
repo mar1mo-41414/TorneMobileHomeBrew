@@ -22,6 +22,7 @@ class Channel {
     this.branchNumber = 0,
     this.serviceProviderName,
     this.freqChannelNo,
+    this.tp,
     this.remoteControlKeyId,
     this.contract = false,
   });
@@ -39,12 +40,18 @@ class Channel {
 
   /// Physical channel number, a string in the measured response.
   final String? freqChannelNo;
+
+  /// Transponder number of a satellite channel (BS / CS), a
+  /// string in the measured response; the physical channel
+  /// the antenna measurement addresses (channelPhysicalInfo
+  /// endpoints). Null on terrestrial channels, which are
+  /// addressed by [freqChannelNo] instead.
+  final String? tp;
   final int? remoteControlKeyId;
   final bool contract;
 
   /// The xsrs notation of the service id (`0x%04x`, plan 11.7).
-  String get serviceIdHex =>
-      '0x${serviceId.toRadixString(16).padLeft(4, '0')}';
+  String get serviceIdHex => '0x${serviceId.toRadixString(16).padLeft(4, '0')}';
 
   factory Channel.fromJson(
     Map<String, dynamic> json, {
@@ -60,9 +67,11 @@ class Channel {
       channelNumber: reqInt(json, 'channelNumber', src),
       branchNumber: optInt(json, 'branchNumber') ?? 0,
       serviceName: normalizeBroadcastText(optString(json, 'serviceName') ?? ''),
-      serviceProviderName:
-          normalizeBroadcastTextOrNull(optString(json, 'serviceProviderName')),
+      serviceProviderName: normalizeBroadcastTextOrNull(
+        optString(json, 'serviceProviderName'),
+      ),
       freqChannelNo: optString(json, 'freqChannelNo'),
+      tp: optString(json, 'tp'),
       remoteControlKeyId: optInt(json, 'remoteControlKeyId'),
       contract: flag(json, 'contract'),
     );

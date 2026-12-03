@@ -92,6 +92,28 @@ abstract final class WebApiEndpoints {
   static const dtcpipClientListGet = WebApiEndpoint(
     '/status/dtcpipClientListGet',
   );
+
+  /// The antenna signal measurement session (adopted from
+  /// nullpon19's fork's live diagnostics): Start opens a
+  /// measurement on one physical channel, Get reads the
+  /// current sample, Stop closes the session. A session
+  /// left open holds the tuner, so every Start is paired
+  /// with a Stop (see the antenna session discipline in
+  /// the monitor screen and the live diagnosis).
+  static const channelPhysicalInfoGetStart = WebApiEndpoint(
+    '/status/channelPhysicalInfoGetStart',
+    method: 'POST',
+    requiredParams: ['broadcastingType'],
+    authRequired: true,
+  );
+  static const channelPhysicalInfoGet = WebApiEndpoint(
+    '/status/channelPhysicalInfoGet',
+  );
+  static const channelPhysicalInfoGetStop = WebApiEndpoint(
+    '/status/channelPhysicalInfoGetStop',
+    method: 'POST',
+    authRequired: true,
+  );
   static const parentalRatingInfoGet = WebApiEndpoint(
     '/status/parentalRatingInfoGet',
   );
@@ -219,6 +241,9 @@ abstract final class WebApiEndpoints {
     recNgListGet,
     liveStreamStatusListGet,
     dtcpipClientListGet,
+    channelPhysicalInfoGetStart,
+    channelPhysicalInfoGet,
+    channelPhysicalInfoGetStop,
     parentalRatingInfoGet,
     mobileBitrateInfoGet,
     dmsStreamStopReasonListGet,

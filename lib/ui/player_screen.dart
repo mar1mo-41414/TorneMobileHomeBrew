@@ -195,10 +195,12 @@ import '../app/mpv_compat.dart';
 import '../app/variant.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
+import 'epg_screen.dart' show showEpgEventDetail;
 import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
+import 'player_mini_guide.dart';
 import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
 import 'player_seek_policy.dart';
@@ -216,7 +218,11 @@ import 'player_zap_policy.dart';
 /// is starting the new channel's session after stopping
 /// the old one (see PlaybackEngine.startLivePlayback).
 class PlayerZapTarget {
-  const PlayerZapTarget({required this.name, required this.start});
+  const PlayerZapTarget({
+    required this.name,
+    required this.start,
+    this.serviceKey,
+  });
 
   /// Display name: the channel's name, as the player's
   /// title for that channel.
@@ -224,6 +230,14 @@ class PlayerZapTarget {
 
   /// Starts this channel's playback session.
   final Future<PlaybackSession> Function() start;
+
+  /// The channel's identity in the guide's space (see
+  /// zapServiceKey in player_mini_guide.dart), when the
+  /// caller knows it: the mini guide matches its channels
+  /// to zap targets by it, so a programme's watch action
+  /// lands on the right channel. Null when unknown — the
+  /// mini guide then offers no watch for that channel.
+  final String? serviceKey;
 }
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -237,6 +251,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.loadChapters,
     this.zapTargets,
     this.zapIndex = 0,
+    this.miniGuideReg,
+    this.loadMiniGuide,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -307,6 +323,15 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// Where [zapTargets] starts: the index of the channel
   /// [session] is playing.
   final int zapIndex;
+
+  /// The all-channel mini guide (player_mini_guide.dart,
+  /// adopted from nullpon19's fork): the registration the
+  /// guide's programme cards act on, and the loader that
+  /// builds the entries from the three band guides. Both
+  /// null — recordings, and live viewing the caller did
+  /// not wire — keeps the player without the strip.
+  final RegisteredNasne? miniGuideReg;
+  final Future<List<MiniGuideEntry>> Function()? loadMiniGuide;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -485,6 +510,102 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool get _canZap =>
       canZap(live: widget.live, targetCount: widget.zapTargets?.length ?? 0);
 
+  /// The mini guide strip's state (player_mini_guide.dart):
+  /// open or not, the entries as last loaded, and the
+  /// refresh timer that keeps 今/次 honest while it stays
+  /// open (a programme boundary passes under an open strip
+  /// the same way it passes under the live list).
+  bool _miniGuideOpen = false;
+  bool _miniGuideLoading = false;
+  List<MiniGuideEntry>? _miniGuideEntries;
+  Timer? _miniGuideTimer;
+
+  bool get _canMiniGuide =>
+      widget.live &&
+      widget.miniGuideReg != null &&
+      widget.loadMiniGuide != null;
+
+  /// Opens or closes the mini guide strip. Opening loads
+  /// the entries and starts the periodic refresh; closing
+  /// stops it. A load that lands after the strip closed
+  /// (or the screen went away) is dropped.
+  Future<void> _toggleMiniGuide() async {
+    if (_miniGuideOpen) {
+      _miniGuideTimer?.cancel();
+      _miniGuideTimer = null;
+      setState(() => _miniGuideOpen = false);
+      return;
+    }
+    setState(() {
+      _miniGuideOpen = true;
+      _miniGuideLoading = true;
+    });
+    await _reloadMiniGuide();
+    if (!mounted || !_miniGuideOpen) return;
+    _miniGuideTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(_reloadMiniGuide());
+    });
+  }
+
+  Future<void> _reloadMiniGuide() async {
+    final load = widget.loadMiniGuide;
+    if (load == null) return;
+    try {
+      final entries = await load();
+      if (!mounted || !_miniGuideOpen) return;
+      setState(() {
+        _miniGuideEntries = entries;
+        _miniGuideLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || !_miniGuideOpen) return;
+      setState(() => _miniGuideLoading = false);
+    }
+  }
+
+  /// Opens the detail card of a programme tapped in the
+  /// mini guide. The card is the guide's own
+  /// (showEpgEventDetail): reservation works from it, and
+  /// its watch action — offered only for the programme on
+  /// air, and only when the channel is among this
+  /// player's zap targets — zaps this player to the
+  /// channel and closes the strip. Watching a channel of
+  /// another band is not offered: the zap targets are
+  /// this band's, by the zap design.
+  void _openMiniGuideEvent(MiniGuideEntry entry, EpgEvent event) {
+    final reg = widget.miniGuideReg;
+    if (reg == null) return;
+    final key = entry.serviceKey;
+    int? zapIndex;
+    if (key != null && widget.zapTargets != null) {
+      for (var i = 0; i < widget.zapTargets!.length; i++) {
+        if (widget.zapTargets![i].serviceKey == key) zapIndex = i;
+      }
+    }
+    final now = DateTime.now();
+    final onAir = !event.start.isAfter(now) && event.end.isAfter(now);
+    final schedule = event == entry.now
+        ? entry.nowSchedule
+        : entry.nextSchedule;
+    VoidCallback? onWatch;
+    if (onAir && zapIndex != null) {
+      final target = zapIndex;
+      onWatch = () {
+        if (_miniGuideOpen) unawaited(_toggleMiniGuide());
+        if (target != _zapIndex) unawaited(_zapTo(target));
+      };
+    }
+    showEpgEventDetail(
+      context,
+      reg: reg,
+      channel: entry.channel,
+      channelName: entry.channel.serviceName,
+      event: event,
+      reservedSchedule: schedule,
+      onWatch: onWatch,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -500,7 +621,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       // first target rather than failing the screen.
       _zapIndex = 0;
     }
-    if (_canZap) {
+    if (_canZap || _canMiniGuide) {
       services.HardwareKeyboard.instance.addHandler(_onZapKeyEvent);
     }
     // The player's mpv initialization follows the device's
@@ -810,6 +931,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     if (event.logicalKey == services.LogicalKeyboardKey.arrowDown) {
       _zapBy(1);
+      return true;
+    }
+    // G toggles the mini guide (player_mini_guide.dart),
+    // the desktop counterpart of the strip's app-bar
+    // button; the swipe-up gesture the fork uses is not
+    // adopted — it would fight the video controls'
+    // gestures on the same surface.
+    if (_canMiniGuide && event.logicalKey == services.LogicalKeyboardKey.keyG) {
+      unawaited(_toggleMiniGuide());
       return true;
     }
     return false;
@@ -1574,7 +1704,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   void dispose() {
-    if (_canZap) {
+    _miniGuideTimer?.cancel();
+    if (_canZap || _canMiniGuide) {
       services.HardwareKeyboard.instance.removeHandler(_onZapKeyEvent);
     }
     // What leaving reports to the unit is decided first,
@@ -1697,6 +1828,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       appBar: AppBar(
         title: _canZap ? _buildZapTitle(context) : Text(widget.title),
         actions: [
+          if (_canMiniGuide)
+            IconButton(
+              tooltip: 'ミニ番組表',
+              icon: const Icon(Icons.view_list),
+              onPressed: () => unawaited(_toggleMiniGuide()),
+            ),
           if (canChangePlaybackSpeed(live: widget.live))
             PopupMenuButton<double>(
               tooltip: '再生速度',
@@ -1814,6 +1951,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   ),
                 ),
                 if (_interrupted) _buildInterruptionBanner(),
+                // The mini guide strip overlays the
+                // picture's lower part while open
+                // (player_mini_guide.dart); playback
+                // continues behind it.
+                if (_miniGuideOpen)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: MediaQuery.sizeOf(context).height * 0.45,
+                    child: PlayerMiniGuideStrip(
+                      entries: _miniGuideEntries,
+                      loading: _miniGuideLoading,
+                      currentServiceKey: _canZap
+                          ? widget.zapTargets![_zapIndex].serviceKey
+                          : null,
+                      onEventTap: _openMiniGuideEvent,
+                      onClose: () => unawaited(_toggleMiniGuide()),
+                    ),
+                  ),
               ],
             ),
     );

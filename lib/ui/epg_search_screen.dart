@@ -30,6 +30,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'epg_reserved.dart';
 import 'epg_screen.dart';
+import 'epg_title_badges.dart';
 import 'epg_search.dart';
 import 'format.dart';
 import 'live_screen.dart';
@@ -212,7 +213,7 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
         final hit = hits[index];
         final event = hit.event;
         return ListTile(
-          title: Text(event.title ?? '番組情報なし'),
+          title: BroadcastTitleRow(title: event.title ?? '番組情報なし'),
           subtitle: Text(
             '${hit.channelName}\n'
             '${formatDateTimeWithWeekdayJst(event.start)} 〜 '

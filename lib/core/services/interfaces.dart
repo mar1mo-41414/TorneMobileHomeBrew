@@ -7,6 +7,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../models/antenna.dart';
 import '../models/device.dart';
 import '../models/didl.dart';
 import '../models/epg.dart';
@@ -49,6 +50,29 @@ abstract interface class DeviceInfoService {
   Future<LiveStatus> getLiveStatus();
   Future<List<RecNgItem>> listRecNg();
   Future<ClientInfo> getClientInfo();
+
+  /// The number of DTCP-IP clients the unit currently
+  /// lists as connected (dtcpipClientListGet). The
+  /// response's exact shape is not hardware-measured in
+  /// this project; the implementation counts tolerantly
+  /// and an unrecognised shape reads as zero — callers
+  /// treat it as a hint, never as proof (the live-start
+  /// diagnosis uses it for its tuner-busy branch).
+  Future<int> countDtcpClients();
+
+  /// Opens an antenna measurement session on [channel]'s
+  /// physical channel (channelPhysicalInfoGetStart). The
+  /// session holds the tuner: every successful start is
+  /// paired with [stopPhysicalInfo], on every exit path.
+  Future<void> startPhysicalInfo(Channel channel);
+
+  /// Reads the current sample of the open measurement
+  /// session (channelPhysicalInfoGet).
+  Future<AntennaSignalSample> getPhysicalInfo();
+
+  /// Closes the measurement session
+  /// (channelPhysicalInfoGetStop).
+  Future<void> stopPhysicalInfo();
 }
 
 /// Reservations (UPnP SOAP X_ScheduledRecording, plan 12.1 / 12.3).

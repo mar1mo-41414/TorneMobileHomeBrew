@@ -74,6 +74,27 @@ class _AppShellState extends ConsumerState<AppShell> {
   int _homeTapCount = 0;
   Timer? _homeTapResetTimer;
 
+  /// Tabs mounted so far (startup speedup, adopted from
+  /// nullpon19's fork): a tab's screen is built on its
+  /// first visit and kept afterwards, instead of all six
+  /// at launch. The unvisited tabs cost the launch
+  /// nothing — several screens start fetches and timers
+  /// the moment they mount, and paying that for screens
+  /// the viewer may never open was pure startup cost.
+  /// Once mounted a screen stays in the stack, so
+  /// returning to a tab keeps its state exactly as the
+  /// all-mounted stack did.
+  final Set<int> _mountedTabs = {AppTabs.home};
+
+  /// Whether the viewer has picked a tab themselves this
+  /// launch: the start tab (state.dart) applies only
+  /// until they do.
+  bool _tabChosenByViewer = false;
+
+  /// The start tab as last applied, so a later settings
+  /// change does not re-apply mid-session.
+  int? _appliedStartTab;
+
   @override
   void dispose() {
     _homeTapResetTimer?.cancel();
@@ -103,13 +124,37 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   Widget build(BuildContext context) {
     final tab = ref.watch(tabIndexProvider);
-    final screens = const [
+    // The start tab (state.dart): once its stored value
+    // has been read, and until the viewer picks a tab
+    // themselves, the shell opens on it. Applied once per
+    // launch, after the frame, so the switch lands on a
+    // built shell.
+    final startTab = ref.watch(startTabProvider);
+    if (startTab.restored &&
+        !_tabChosenByViewer &&
+        _appliedStartTab != startTab.tab) {
+      _appliedStartTab = startTab.tab;
+      final target = startTab.tab;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _tabChosenByViewer) return;
+        setState(() => _mountedTabs.add(target));
+        ref.read(tabIndexProvider.notifier).select(target);
+      });
+    }
+    const allScreens = [
       HomeScreen(),
       LiveScreen(),
       SchedulesScreen(),
       TitlesScreen(),
       EpgScreen(),
       SettingsScreen(),
+    ];
+    final screens = [
+      for (var i = 0; i < allScreens.length; i++)
+        if (_mountedTabs.contains(i) || i == tab)
+          allScreens[i]
+        else
+          const SizedBox.shrink(),
     ];
     void select(int index) {
       // A tap on the already-selected Home destination is a
@@ -118,6 +163,8 @@ class _AppShellState extends ConsumerState<AppShell> {
       if (index == AppTabs.home && tab == AppTabs.home) {
         _recordHomeReselectTap();
       }
+      _tabChosenByViewer = true;
+      setState(() => _mountedTabs.add(index));
       ref.read(tabIndexProvider.notifier).select(index);
     }
 

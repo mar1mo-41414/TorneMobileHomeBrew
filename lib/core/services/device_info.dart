@@ -4,6 +4,7 @@ library;
 import '../endpoints.dart';
 import '../errors.dart';
 import '../json_util.dart';
+import '../models/antenna.dart';
 import '../models/channel.dart';
 import '../models/device.dart';
 import '../models/live_status.dart';
@@ -18,8 +19,9 @@ class WebApiDeviceInfoService implements DeviceInfoService {
   @override
   Future<DeviceInfo> getDeviceInfo() async {
     final name = await _transport.getJson(WebApiEndpoints.boxNameGet);
-    final version =
-        await _transport.getJson(WebApiEndpoints.softwareVersionGet);
+    final version = await _transport.getJson(
+      WebApiEndpoints.softwareVersionGet,
+    );
     final date = await _transport.getJson(WebApiEndpoints.currDateGet);
     final area = await _transport.getJson(WebApiEndpoints.areaInfoGet);
     final setup = await _transport.getJson(WebApiEndpoints.isFinishSetup);
@@ -83,15 +85,18 @@ class WebApiDeviceInfoService implements DeviceInfoService {
     return [
       for (final e in optList(json, 'channel'))
         if (e is Map)
-          Channel.fromJson(e.cast<String, dynamic>(),
-              broadcastingType: broadcastingType),
+          Channel.fromJson(
+            e.cast<String, dynamic>(),
+            broadcastingType: broadcastingType,
+          ),
     ];
   }
 
   @override
   Future<LiveStatus> getLiveStatus() async {
-    final json =
-        await _transport.getJson(WebApiEndpoints.liveStreamStatusListGet);
+    final json = await _transport.getJson(
+      WebApiEndpoints.liveStreamStatusListGet,
+    );
     return LiveStatus.fromJson(json);
   }
 
@@ -110,5 +115,50 @@ class WebApiDeviceInfoService implements DeviceInfoService {
     final client = json['client'];
     if (client is! Map) return const ClientInfo();
     return ClientInfo.fromJson(client.cast<String, dynamic>());
+  }
+
+  @override
+  Future<int> countDtcpClients() async {
+    final json = await _transport.getJson(WebApiEndpoints.dtcpipClientListGet);
+    // The response shape is not hardware-measured in this
+    // project (see the interface): count the entries of
+    // the first list found under the plausible keys, and
+    // read anything else as zero.
+    for (final key in ['client', 'clients', 'item', 'list']) {
+      final value = json[key];
+      if (value is List) return value.length;
+    }
+    return 0;
+  }
+
+  @override
+  Future<void> startPhysicalInfo(Channel channel) async {
+    final key = physicalChannelKey(channel);
+    if (key == null) {
+      throw NasneError.validation(
+        'webapi:/status/channelPhysicalInfoGetStart',
+        'channel has no physical address',
+      );
+    }
+    await _transport.postJson(
+      WebApiEndpoints.channelPhysicalInfoGetStart,
+      form: {
+        'broadcastingType': '${channel.broadcastingType}',
+        if (channel.broadcastingType == 2) 'freqChannelNo': key else 'tp': key,
+      },
+    );
+  }
+
+  @override
+  Future<AntennaSignalSample> getPhysicalInfo() async {
+    final json = await _transport.getJson(
+      WebApiEndpoints.channelPhysicalInfoGet,
+    );
+    return AntennaSignalSample.fromJson(json);
+  }
+
+  @override
+  Future<void> stopPhysicalInfo() async {
+    await _transport.postJson(WebApiEndpoints.channelPhysicalInfoGetStop);
   }
 }

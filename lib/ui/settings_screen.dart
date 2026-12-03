@@ -18,9 +18,11 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/store_directory.dart';
 import '../core/core.dart';
+import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
+import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
@@ -216,6 +218,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(showSubchannelsProvider.notifier).set(value),
           ),
+          const EpgReservedStyleSetting(),
           ListTile(
             title: const Text('見ないジャンル'),
             subtitle: const Text('選んだジャンルの番組は番組表で空白表示になります'),
@@ -264,6 +267,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // hardware's, and the desktop builds are out of
           // scope (see player_hwdec_policy.dart).
           if (Platform.isAndroid) const VideoHwdecSetting(),
+          // The antenna level screen (adopted from
+          // nullpon19's fork): measures the selected
+          // nasne's reception per physical channel.
+          if (selected != null)
+            ListTile(
+              title: const Text('アンテナ受信レベル'),
+              subtitle: const Text('物理チャンネルごとの受信レベルと BER を測定します'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => AntennaMonitorScreen(reg: selected),
+                ),
+              ),
+            ),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -359,6 +377,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               enabled: !_exportingLogs,
               onTap: _exportingLogs ? null : _exportDebugLogs,
             ),
+          const Divider(),
+          _sectionTitle(context, '起動'),
+          const StartTabSetting(),
           const Divider(),
           const AppInfoSection(),
           TvFocusAnchor(
@@ -735,6 +756,136 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The reserved-programme display style choice for the
+/// programme guide (see epg_reserved_style.dart for the
+/// styles). The tile shows the style in force; tapping
+/// opens the picker dialog. The guide reads the value as
+/// it builds, so a change applies at once — no "from the
+/// next start" caveat like the playback settings carry.
+/// The start tab setting (state.dart's StartTabNotifier,
+/// adopted from nullpon19's fork): which tab the app
+/// opens on at the next launch. The picker is the same
+/// radio dialog as the reserved style's; on TV the
+/// current choice takes the dialog's initial focus.
+class StartTabSetting extends ConsumerWidget {
+  const StartTabSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = ref.watch(startTabProvider).tab;
+    return ListTile(
+      leading: const Icon(Icons.tab),
+      title: const Text('起動時に開く画面'),
+      subtitle: Text(appTabLabels[current]),
+      onTap: () => _pick(context, ref, current),
+    );
+  }
+
+  Future<void> _pick(BuildContext context, WidgetRef ref, int current) async {
+    final tv = isTvVariant(context);
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('起動時に開く画面'),
+          content: SizedBox(
+            width: 320,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: appTabLabels.length,
+              itemBuilder: (context, index) {
+                return ListTile(
+                  autofocus: tv && index == current,
+                  leading: Icon(
+                    index == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(appTabLabels[index]),
+                  onTap: () => Navigator.pop(context, index),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(startTabProvider.notifier).set(picked);
+    }
+  }
+}
+
+class EpgReservedStyleSetting extends ConsumerWidget {
+  const EpgReservedStyleSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final style = ref.watch(epgReservedStyleProvider);
+    return ListTile(
+      title: const Text('予約済み番組の表示'),
+      subtitle: Text('番組表で予約済みの番組につける印です (現在: ${style.shortLabel})'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _pickStyle(context, ref, style),
+    );
+  }
+
+  Future<void> _pickStyle(
+    BuildContext context,
+    WidgetRef ref,
+    EpgReservedStyle current,
+  ) async {
+    final picked = await showDialog<EpgReservedStyle>(
+      context: context,
+      builder: (context) {
+        // TV: the style in force takes focus as the dialog
+        // opens, so the D-pad starts inside the dialog
+        // (plan 134, as the decode-mode picker does).
+        final tv = isTvVariant(context);
+        return AlertDialog(
+          title: const Text('予約済み番組の表示'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: EpgReservedStyle.values.length,
+              itemBuilder: (context, index) {
+                final style = EpgReservedStyle.values[index];
+                return ListTile(
+                  autofocus: tv && style == current,
+                  leading: Icon(
+                    style == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(style.shortLabel),
+                  subtitle: Text(style.description),
+                  onTap: () => Navigator.pop(context, style),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(epgReservedStyleProvider.notifier).set(picked);
     }
   }
 }

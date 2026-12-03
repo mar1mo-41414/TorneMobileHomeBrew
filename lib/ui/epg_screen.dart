@@ -12,6 +12,7 @@
 /// the shared event detail dialog ([showEpgEventDetail]).
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -26,18 +27,22 @@ import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
 import 'epg_genre.dart';
 import 'epg_reserved.dart';
+import 'epg_reserved_style.dart';
+import 'epg_title_badges.dart';
 import 'epg_search_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'live_screen.dart';
 import 'schedule_form.dart';
 import 'epg_subchannel_visibility.dart';
+import 'epg_zoom.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
-/// Vertical scale of the grid: pixels per broadcast minute.
-const double _pxPerMinute = 2.4;
-const double _channelWidth = 172;
+/// The grid's fixed chrome: the time ruler's width and
+/// the channel header's height. The grid's units
+/// themselves (pixels per minute, the column width) live
+/// in epg_zoom.dart and scale with the pinch zoom.
 const double _rulerWidth = 40;
 const double _headerHeight = 54;
 
@@ -47,11 +52,18 @@ const double _headerHeight = 54;
 /// column clipped by the viewport edge (its start-time labels lose
 /// their first glyph, plan 22).
 class _ChannelSnapPhysics extends ScrollPhysics {
-  const _ChannelSnapPhysics({super.parent});
+  const _ChannelSnapPhysics({super.parent, required this.channelWidth});
+
+  /// The channel column's width at the current zoom
+  /// scale (epg_zoom.dart): the boundary the scroll
+  /// settles on.
+  final double channelWidth;
 
   @override
-  _ChannelSnapPhysics applyTo(ScrollPhysics? ancestor) =>
-      _ChannelSnapPhysics(parent: buildParent(ancestor));
+  _ChannelSnapPhysics applyTo(ScrollPhysics? ancestor) => _ChannelSnapPhysics(
+    parent: buildParent(ancestor),
+    channelWidth: channelWidth,
+  );
 
   @override
   Simulation? createBallisticSimulation(
@@ -64,7 +76,7 @@ class _ChannelSnapPhysics extends ScrollPhysics {
     }
     final tolerance = toleranceFor(position);
     final double nearest =
-        ((position.pixels / _channelWidth).round() * _channelWidth).clamp(
+        ((position.pixels / channelWidth).round() * channelWidth).clamp(
           position.minScrollExtent,
           position.maxScrollExtent,
         );
@@ -91,8 +103,8 @@ class _ChannelSnapPhysics extends ScrollPhysics {
     }
     // Fling: continue to the next boundary in the fling direction.
     final double target = velocity > 0
-        ? (position.pixels / _channelWidth).ceil() * _channelWidth
-        : (position.pixels / _channelWidth).floor() * _channelWidth;
+        ? (position.pixels / channelWidth).ceil() * channelWidth
+        : (position.pixels / channelWidth).floor() * channelWidth;
     if (target == position.pixels) {
       return super.createBallisticSimulation(position, velocity);
     }
@@ -143,7 +155,7 @@ class _EpgGridScrollBehavior extends MaterialScrollBehavior {
 }
 
 /// The guide grid: the horizontal channel scroll view around
-/// the vertical day grid, with drags driven by a single pan
+/// the vertical day grid, with drags driven by a single scale
 /// recogniser instead of the two scroll views' own drag
 /// recognisers.
 ///
@@ -154,20 +166,25 @@ class _EpgGridScrollBehavior extends MaterialScrollBehavior {
 /// pulling vertically and only vertical moves, start
 /// horizontally and only horizontal moves). Here the grid
 /// subtree's [ScrollConfiguration] offers no drag devices (see
-/// [_EpgGridScrollBehavior]), and one [PanGestureRecognizer]
-/// forwards every update to both scroll positions through the
-/// same hold/drag/end hand-off [Scrollable] itself uses — the
-/// arrangement the framework's two-dimensional scrolling uses
-/// for DiagonalDragBehavior.free. Each position keeps its own
-/// physics, so a released fling still settles the channel axis
-/// on a column boundary, the time ruler stays in step through
-/// the existing controller link, and plain clicks still land
-/// on the event tiles: the pan recogniser only claims a press
-/// once it moves past the slop.
+/// [_EpgGridScrollBehavior]), and one [ScaleGestureRecognizer]
+/// forwards every one-pointer update to both scroll positions
+/// through the same hold/drag/end hand-off [Scrollable] itself
+/// uses — the arrangement the framework's two-dimensional
+/// scrolling uses for DiagonalDragBehavior.free. Each position
+/// keeps its own physics, so a released fling still settles
+/// the channel axis on a column boundary, the time ruler stays
+/// in step through the existing controller link, and plain
+/// clicks still land on the event tiles: the recogniser only
+/// claims a press once it moves past the slop. A second
+/// pointer turns the same gesture into the pinch zoom
+/// (epg_zoom.dart) instead of a pan.
 class _GuideGridScroll extends StatefulWidget {
   const _GuideGridScroll({
     required this.gridController,
     required this.bodyController,
+    required this.zoomScale,
+    required this.channelWidth,
+    required this.onZoomUpdate,
     required this.child,
   });
 
@@ -176,6 +193,18 @@ class _GuideGridScroll extends StatefulWidget {
 
   /// Vertical (time axis) scroll of the day grid.
   final ScrollController bodyController;
+
+  /// The pinch zoom's current scale (epg_zoom.dart), and
+  /// the channel column's width at it (the snap physics'
+  /// boundary).
+  final double zoomScale;
+  final double channelWidth;
+
+  /// Reports a zoom change from a pinch (two pointers, or
+  /// a trackpad's scale signal): the new scale, and the
+  /// focal point in this widget's coordinates, for the
+  /// screen's anchored scrolling.
+  final void Function(double scale, Offset focal) onZoomUpdate;
 
   final Widget child;
 
@@ -188,6 +217,15 @@ class _GuideGridScrollState extends State<_GuideGridScroll> {
   Drag? _verticalDrag;
   ScrollHoldController? _horizontalHold;
   ScrollHoldController? _verticalHold;
+
+  /// The pinch zoom's state within one gesture: the scale
+  /// the gesture started at (the recogniser's scale is
+  /// relative to its own start), and whether the gesture
+  /// has become a zoom — once two pointers are down, the
+  /// pan drags are cancelled and the rest of the gesture
+  /// only zooms, even if a pointer lifts again.
+  double _gestureStartScale = 1.0;
+  bool _zooming = false;
 
   ScrollPosition? get _horizontalPosition =>
       widget.gridController.hasClients ? widget.gridController.position : null;
@@ -280,45 +318,115 @@ class _GuideGridScrollState extends State<_GuideGridScroll> {
     _verticalDrag?.cancel();
   }
 
+  // The scale recogniser's handlers: one pointer pans
+  // through the drag hand-off above (its focal point delta
+  // is the pan delta), two pointers zoom. The recogniser
+  // replaced the pan recogniser for this (adopted from
+  // nullpon19's fork): it reports both shapes through one
+  // arena entry, so a second finger landing mid-drag hands
+  // the gesture over to the zoom without the two
+  // recognisers fighting over the same press.
+  void _handleScaleStart(ScaleStartDetails details) {
+    _gestureStartScale = widget.zoomScale;
+    _zooming = false;
+    _handleDragDown(
+      DragDownDetails(
+        globalPosition: details.focalPoint,
+        localPosition: details.localFocalPoint,
+      ),
+    );
+    _handleDragStart(
+      DragStartDetails(
+        sourceTimeStamp: details.sourceTimeStamp,
+        globalPosition: details.focalPoint,
+        localPosition: details.localFocalPoint,
+      ),
+    );
+  }
+
+  void _handleScaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount >= 2 || _zooming) {
+      if (!_zooming) {
+        _zooming = true;
+        // The pan gives the gesture to the zoom: cancel
+        // the drags (and any hold) rather than ending
+        // them, so no fling escapes from the pan half.
+        _handleDragCancel();
+      }
+      final scale = (_gestureStartScale * details.scale)
+          .clamp(epgMinZoomScale, epgMaxZoomScale)
+          .toDouble();
+      widget.onZoomUpdate(scale, details.localFocalPoint);
+      return;
+    }
+    _handleDragUpdate(
+      DragUpdateDetails(
+        sourceTimeStamp: details.sourceTimeStamp,
+        delta: details.focalPointDelta,
+        globalPosition: details.focalPoint,
+        localPosition: details.localFocalPoint,
+      ),
+    );
+  }
+
+  void _handleScaleEnd(ScaleEndDetails details) {
+    if (_zooming) {
+      _zooming = false;
+      return;
+    }
+    _handleDragEnd(DragEndDetails(velocity: details.velocity));
+  }
+
+  /// A trackpad pinch arrives as a pointer signal, not a
+  /// gesture: apply its scale directly, anchored at the
+  /// pointer.
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is PointerScaleEvent) {
+      final scale = (widget.zoomScale * event.scale)
+          .clamp(epgMinZoomScale, epgMaxZoomScale)
+          .toDouble();
+      widget.onZoomUpdate(scale, event.localPosition);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      gestures: <Type, GestureRecognizerFactory>{
-        PanGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<PanGestureRecognizer>(
-              () => PanGestureRecognizer(
-                supportedDevices: const <PointerDeviceKind>{
-                  PointerDeviceKind.touch,
-                  PointerDeviceKind.mouse,
-                  PointerDeviceKind.stylus,
-                  PointerDeviceKind.invertedStylus,
-                  PointerDeviceKind.trackpad,
-                  PointerDeviceKind.unknown,
+    return Listener(
+      onPointerSignal: _handlePointerSignal,
+      child: RawGestureDetector(
+        gestures: <Type, GestureRecognizerFactory>{
+          ScaleGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
+                () => ScaleGestureRecognizer(
+                  supportedDevices: const <PointerDeviceKind>{
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.stylus,
+                    PointerDeviceKind.invertedStylus,
+                    PointerDeviceKind.trackpad,
+                    PointerDeviceKind.unknown,
+                  },
+                ),
+                (ScaleGestureRecognizer instance) {
+                  instance
+                    ..onStart = _handleScaleStart
+                    ..onUpdate = _handleScaleUpdate
+                    ..onEnd = _handleScaleEnd
+                    ..dragStartBehavior = DragStartBehavior.start
+                    ..gestureSettings = MediaQuery.maybeGestureSettingsOf(
+                      context,
+                    );
                 },
               ),
-              (PanGestureRecognizer instance) {
-                instance
-                  ..onDown = _handleDragDown
-                  ..onStart = _handleDragStart
-                  ..onUpdate = _handleDragUpdate
-                  ..onEnd = _handleDragEnd
-                  ..onCancel = _handleDragCancel
-                  ..dragStartBehavior = DragStartBehavior.start
-                  ..velocityTrackerBuilder = ScrollConfiguration.of(context)
-                      .velocityTrackerBuilder(context)
-                  ..gestureSettings = MediaQuery.maybeGestureSettingsOf(
-                    context,
-                  );
-              },
-            ),
-      },
-      child: ScrollConfiguration(
-        behavior: const _EpgGridScrollBehavior(),
-        child: SingleChildScrollView(
-          controller: widget.gridController,
-          scrollDirection: Axis.horizontal,
-          physics: const _ChannelSnapPhysics(),
-          child: widget.child,
+        },
+        child: ScrollConfiguration(
+          behavior: const _EpgGridScrollBehavior(),
+          child: SingleChildScrollView(
+            controller: widget.gridController,
+            scrollDirection: Axis.horizontal,
+            physics: _ChannelSnapPhysics(channelWidth: widget.channelWidth),
+            child: widget.child,
+          ),
         ),
       ),
     );
@@ -344,6 +452,13 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   final _gridController = ScrollController();
   bool _syncing = false;
 
+  /// The pinch zoom's scale (epg_zoom.dart) and its
+  /// transient percentage badge: the badge shows while a
+  /// pinch lands and for a moment after, then fades.
+  double _zoomScale = 1.0;
+  bool _zoomBadgeVisible = false;
+  Timer? _zoomBadgeTimer;
+
   @override
   void initState() {
     super.initState();
@@ -362,10 +477,68 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
   @override
   void dispose() {
+    _zoomBadgeTimer?.cancel();
     _rulerController.dispose();
     _bodyController.dispose();
     _gridController.dispose();
     super.dispose();
+  }
+
+  /// Applies a zoom change reported by the grid's pinch
+  /// (epg_zoom.dart): the scale is set, the badge shows,
+  /// and both scroll positions are re-anchored after the
+  /// frame so the content under the focal point stays
+  /// under it — horizontally by the column width,
+  /// vertically by the pixels per minute, with the focal
+  /// height corrected by the channel header that sits
+  /// above the day grid inside the scrollable area.
+  void _handleZoomUpdate(double scale, Offset focal) {
+    if (scale == _zoomScale) return;
+    final oldMetrics = computeEpgZoomMetrics(_zoomScale);
+    final newMetrics = computeEpgZoomMetrics(scale);
+    setState(() => _zoomScale = scale);
+    _showZoomBadge();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_gridController.hasClients) {
+        _gridController.jumpTo(
+          computeZoomAnchoredOffset(
+            currentOffset: _gridController.offset,
+            focalCoord: focal.dx,
+            oldUnit: oldMetrics.channelWidth,
+            newUnit: newMetrics.channelWidth,
+            maxScrollExtent: _gridController.position.maxScrollExtent,
+          ),
+        );
+      }
+      if (_bodyController.hasClients) {
+        _bodyController.jumpTo(
+          computeZoomAnchoredOffset(
+            currentOffset: _bodyController.offset,
+            focalCoord: focal.dy - _headerHeight,
+            oldUnit: oldMetrics.pxPerMinute,
+            newUnit: newMetrics.pxPerMinute,
+            maxScrollExtent: _bodyController.position.maxScrollExtent,
+          ),
+        );
+      }
+    });
+  }
+
+  void _showZoomBadge() {
+    _zoomBadgeTimer?.cancel();
+    if (!_zoomBadgeVisible) setState(() => _zoomBadgeVisible = true);
+    _zoomBadgeTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _zoomBadgeVisible = false);
+    });
+  }
+
+  /// Returns the zoom to 1.0 (the badge's reset button),
+  /// anchored at the viewport's centre.
+  void _resetZoom() {
+    if (_zoomScale == 1.0) return;
+    final size = MediaQuery.sizeOf(context);
+    _handleZoomUpdate(1.0, Offset(size.width / 2, size.height / 2));
   }
 
   /// The JST calendar date (as UTC fields) containing [instant].
@@ -506,33 +679,77 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                 _invalidateBandProviders(reg, band);
               },
             ),
-            data: (guide) => _GuideView(
-              reg: reg,
-              reservedIndex: reservedIndex,
-              guide: guideWithSubchannelSetting(
-                guide,
-                ref.watch(showSubchannelsProvider),
-              ),
-              hiddenGenres: ref.watch(hiddenEpgGenresProvider),
-              onWatchEvent: (channel) => openLiveChannelForEpg(
-                context,
-                ref,
-                reg: reg,
-                channel: channel,
-              ),
-              onDeleteReserved: (schedule) =>
-                  deleteScheduleAndInvalidate(ref, reg, schedule),
-              logos: logos,
-              selectedDay: _selectedDay,
-              onSelectDay: (day) => setState(() {
-                _selectedDay = day;
-                _scrolledToNow = false;
-              }),
-              rulerController: _rulerController,
-              bodyController: _bodyController,
-              gridController: _gridController,
-              scrolledToNow: _scrolledToNow,
-              onScrolledToNow: () => _scrolledToNow = true,
+            data: (guide) => Stack(
+              children: [
+                _GuideView(
+                  reg: reg,
+                  reservedIndex: reservedIndex,
+                  reservedStyle: ref.watch(epgReservedStyleProvider),
+                  zoomScale: _zoomScale,
+                  onZoomUpdate: _handleZoomUpdate,
+                  guide: guideWithSubchannelSetting(
+                    guide,
+                    ref.watch(showSubchannelsProvider),
+                  ),
+                  hiddenGenres: ref.watch(hiddenEpgGenresProvider),
+                  onWatchEvent: (channel) => openLiveChannelForEpg(
+                    context,
+                    ref,
+                    reg: reg,
+                    channel: channel,
+                  ),
+                  onDeleteReserved: (schedule) =>
+                      deleteScheduleAndInvalidate(ref, reg, schedule),
+                  logos: logos,
+                  selectedDay: _selectedDay,
+                  onSelectDay: (day) => setState(() {
+                    _selectedDay = day;
+                    _scrolledToNow = false;
+                  }),
+                  rulerController: _rulerController,
+                  bodyController: _bodyController,
+                  gridController: _gridController,
+                  scrolledToNow: _scrolledToNow,
+                  onScrolledToNow: () => _scrolledToNow = true,
+                ),
+                // The zoom badge (epg_zoom.dart): the
+                // current scale while a pinch lands and
+                // briefly after. While the zoom is off
+                // 1.0 a small reset button stays, so the
+                // way back is always on the grid.
+                if (_zoomBadgeVisible)
+                  Positioned(
+                    top: 48,
+                    right: 12,
+                    child: Material(
+                      elevation: 3,
+                      borderRadius: BorderRadius.circular(16),
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text('${(_zoomScale * 100).round()}%'),
+                      ),
+                    ),
+                  )
+                else if (_zoomScale != 1.0)
+                  Positioned(
+                    top: 48,
+                    right: 12,
+                    child: Material(
+                      elevation: 3,
+                      shape: const CircleBorder(),
+                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                      child: IconButton(
+                        icon: const Icon(Icons.zoom_out_map, size: 18),
+                        tooltip: 'ズームをリセット',
+                        onPressed: _resetZoom,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -545,6 +762,9 @@ class _GuideView extends StatelessWidget {
   const _GuideView({
     required this.reg,
     required this.reservedIndex,
+    required this.reservedStyle,
+    required this.zoomScale,
+    required this.onZoomUpdate,
     required this.guide,
     required this.hiddenGenres,
     required this.onWatchEvent,
@@ -563,6 +783,15 @@ class _GuideView extends StatelessWidget {
 
   /// Which events already have a reservation (plan 120).
   final EpgReservedIndex reservedIndex;
+
+  /// How a reserved event's tile is marked (the viewer's
+  /// style choice, epg_reserved_style.dart).
+  final EpgReservedStyle reservedStyle;
+
+  /// The pinch zoom's scale and its change report
+  /// (epg_zoom.dart).
+  final double zoomScale;
+  final void Function(double scale, Offset focal) onZoomUpdate;
   final EpgGuide guide;
 
   /// Genres the viewer marked as not watched (plan 95):
@@ -587,6 +816,7 @@ class _GuideView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final metrics = computeEpgZoomMetrics(zoomScale);
     final from = guide.from;
     final to = guide.to;
     if (from == null || to == null || guide.services.isEmpty) {
@@ -621,7 +851,7 @@ class _GuideView extends StatelessWidget {
           // raw target exceeds the maximum extent, and an out-of-range
           // rest position leaves the grid in a corrected state that
           // does not accept drags cleanly (plan 23).
-          final target = math.max(0, minutes * _pxPerMinute).toDouble();
+          final target = math.max(0, minutes * metrics.pxPerMinute).toDouble();
           bodyController.jumpTo(
             math.min(target, bodyController.position.maxScrollExtent),
           );
@@ -643,7 +873,12 @@ class _GuideView extends StatelessWidget {
                 child: Column(
                   children: [
                     const SizedBox(height: _headerHeight),
-                    Expanded(child: _TimeRuler(controller: rulerController)),
+                    Expanded(
+                      child: _TimeRuler(
+                        controller: rulerController,
+                        metrics: metrics,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -652,15 +887,24 @@ class _GuideView extends StatelessWidget {
                 child: _GuideGridScroll(
                   gridController: gridController,
                   bodyController: bodyController,
+                  zoomScale: zoomScale,
+                  channelWidth: metrics.channelWidth,
+                  onZoomUpdate: onZoomUpdate,
                   child: SizedBox(
-                    width: _channelWidth * guide.services.length,
+                    width: metrics.channelWidth * guide.services.length,
                     child: Column(
                       children: [
-                        _ChannelHeader(services: guide.services, logos: logos),
+                        _ChannelHeader(
+                          services: guide.services,
+                          logos: logos,
+                          metrics: metrics,
+                        ),
                         Expanded(
                           child: _DayGrid(
                             reg: reg,
                             reservedIndex: reservedIndex,
+                            reservedStyle: reservedStyle,
+                            metrics: metrics,
                             services: guide.services,
                             hiddenGenres: hiddenGenres,
                             onWatchEvent: onWatchEvent,
@@ -723,10 +967,15 @@ class _DaySelector extends StatelessWidget {
 }
 
 class _ChannelHeader extends StatelessWidget {
-  const _ChannelHeader({required this.services, required this.logos});
+  const _ChannelHeader({
+    required this.services,
+    required this.logos,
+    required this.metrics,
+  });
 
   final List<EpgServiceGuide> services;
   final Map<int, List<int>> logos;
+  final EpgZoomMetrics metrics;
 
   @override
   Widget build(BuildContext context) {
@@ -737,7 +986,7 @@ class _ChannelHeader extends StatelessWidget {
         children: [
           for (final service in services)
             SizedBox(
-              width: _channelWidth,
+              width: metrics.channelWidth,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                 child: Column(
@@ -755,7 +1004,9 @@ class _ChannelHeader extends StatelessWidget {
                       service.channel.serviceName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: metrics.headerFontSize,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                   ],
@@ -769,9 +1020,10 @@ class _ChannelHeader extends StatelessWidget {
 }
 
 class _TimeRuler extends StatelessWidget {
-  const _TimeRuler({required this.controller});
+  const _TimeRuler({required this.controller, required this.metrics});
 
   final ScrollController controller;
+  final EpgZoomMetrics metrics;
 
   @override
   Widget build(BuildContext context) {
@@ -780,18 +1032,20 @@ class _TimeRuler extends StatelessWidget {
       controller: controller,
       physics: const NeverScrollableScrollPhysics(),
       child: SizedBox(
-        height: 24 * 60 * _pxPerMinute,
+        height: 24 * 60 * metrics.pxPerMinute,
         child: Stack(
           children: [
             for (var hour = 0; hour < 24; hour++)
               Positioned(
-                top: hour * 60 * _pxPerMinute + 2,
+                top: hour * 60 * metrics.pxPerMinute + 2,
                 left: 0,
                 right: 0,
                 child: Text(
                   '$hour',
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: metrics.timeFontSize,
+                  ),
                 ),
               ),
           ],
@@ -805,6 +1059,8 @@ class _DayGrid extends StatelessWidget {
   const _DayGrid({
     required this.reg,
     required this.reservedIndex,
+    required this.reservedStyle,
+    required this.metrics,
     required this.services,
     required this.hiddenGenres,
     required this.onWatchEvent,
@@ -816,6 +1072,8 @@ class _DayGrid extends StatelessWidget {
 
   final RegisteredNasne reg;
   final EpgReservedIndex reservedIndex;
+  final EpgReservedStyle reservedStyle;
+  final EpgZoomMetrics metrics;
   final List<EpgServiceGuide> services;
   final Set<int> hiddenGenres;
   final void Function(Channel channel) onWatchEvent;
@@ -829,12 +1087,12 @@ class _DayGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dayHeight = 24 * 60 * _pxPerMinute;
+    final dayHeight = 24 * 60 * metrics.pxPerMinute;
     final isToday =
         _EpgScreenState._jstDateOf(DateTime.now()) ==
         _EpgScreenState._jstDateOf(dayStart);
     final nowOffset = isToday
-        ? DateTime.now().difference(dayStart).inMinutes * _pxPerMinute
+        ? DateTime.now().difference(dayStart).inMinutes * metrics.pxPerMinute
         : null;
     return SingleChildScrollView(
       controller: controller,
@@ -845,7 +1103,7 @@ class _DayGrid extends StatelessWidget {
             // Hour gridlines.
             for (var hour = 0; hour <= 24; hour++)
               Positioned(
-                top: hour * 60 * _pxPerMinute,
+                top: hour * 60 * metrics.pxPerMinute,
                 left: 0,
                 right: 0,
                 child: const Divider(height: 1),
@@ -855,7 +1113,7 @@ class _DayGrid extends StatelessWidget {
               children: [
                 for (var i = 0; i < services.length; i++)
                   SizedBox(
-                    width: _channelWidth,
+                    width: metrics.channelWidth,
                     height: dayHeight,
                     child: Stack(
                       children: [
@@ -881,6 +1139,8 @@ class _DayGrid extends StatelessWidget {
                               services[i].channel,
                               event,
                             ),
+                            reservedStyle: reservedStyle,
+                            metrics: metrics,
                             reservedSchedule: reservedIndex.scheduleFor(
                               services[i].channel,
                               event,
@@ -917,9 +1177,11 @@ class _EventTile extends StatelessWidget {
     required this.dayStart,
     required this.suppressed,
     required this.reserved,
+    required this.reservedStyle,
     required this.reservedSchedule,
     required this.onDeleteReserved,
     required this.onWatch,
+    required this.metrics,
   });
 
   final EpgEvent event;
@@ -941,6 +1203,12 @@ class _EventTile extends StatelessWidget {
   /// the genre.
   final bool reserved;
 
+  /// How the reservation is marked (the viewer's style
+  /// choice): the frame above, a full red fill, or the
+  /// frame with a corner dot (epg_reserved_style.dart).
+  /// Only a reserved tile is marked, under every style.
+  final EpgReservedStyle reservedStyle;
+
   /// The reservation covering this event, when there is
   /// one (plan 124): the detail dialog offers deleting it
   /// instead of a new reservation.
@@ -954,116 +1222,183 @@ class _EventTile extends StatelessWidget {
   /// air.
   final VoidCallback onWatch;
 
+  /// The grid's geometry at the current zoom scale
+  /// (epg_zoom.dart).
+  final EpgZoomMetrics metrics;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final startMin = math.max(0, event.start.difference(dayStart).inMinutes);
     final endMin = math.min(24 * 60, event.end.difference(dayStart).inMinutes);
-    final top = startMin * _pxPerMinute;
-    final height = math.max(10, (endMin - startMin) * _pxPerMinute - 1);
+    final top = startMin * metrics.pxPerMinute;
+    final height = math.max(10, (endMin - startMin) * metrics.pxPerMinute - 1);
     final title = event.title;
+    // The title's broadcast marks (字 / 再 / ...), shown
+    // as miniature badges on the time line; the title
+    // text itself renders cleaned of them
+    // (epg_title_badges.dart).
+    final titleMarks = title == null
+        ? const ParsedBroadcastTitle(cleanTitle: '')
+        : parseBroadcastTitleBadges(title);
     final timeText = formatTimeJst(event.start);
+    // The fill style paints the whole tile in the reserved
+    // red; its text turns white to stay readable on it.
+    // Every other style keeps the text colours below.
+    final filled = epgReservedFillsTile(reservedStyle, reserved);
     final timeStyle = theme.textTheme.labelSmall?.copyWith(
-      color: theme.colorScheme.primary,
+      color: filled ? Colors.white : theme.colorScheme.primary,
       fontWeight: FontWeight.bold,
+      fontSize: metrics.timeFontSize,
     );
-    // Title lines that fit under the time line: the time line is
-    // about 16px at the labelSmall size and a title line about
-    // 17px, with 2px of vertical padding at each edge.
-    final maxTitleLines = ((height - 4 - 16) / 17).floor();
+    final titleStyle = filled
+        ? theme.textTheme.bodySmall?.copyWith(
+            color: Colors.white,
+            fontSize: metrics.titleFontSize,
+          )
+        : theme.textTheme.bodySmall?.copyWith(fontSize: metrics.titleFontSize);
+    // Title lines that fit under the time line: the time
+    // line runs at the zoom's time font size (about 1.45x
+    // its size in line height) and a title line at the
+    // zoom's title line height, with 2px of vertical
+    // padding at each edge.
+    final maxTitleLines =
+        ((height - 4 - metrics.timeFontSize * 1.45) / metrics.titleLineHeightPx)
+            .floor();
     return Positioned(
       top: top,
       left: 1,
       right: 1,
       height: height.toDouble(),
       child: Container(
-        // The reserved frame (plan 120) is a foreground
-        // decoration: it paints over the tile's edge and
-        // leaves the genre tint inside untouched.
-        foregroundDecoration: epgReservedFrame(reserved),
-        child: Material(
-          // Tiles are tinted by the event's genre (plan 86,
-          // plan 85 item 10); events without a known genre
-          // keep the neutral colour they have always had.
-          // A suppressed genre (plan 95) paints the plain
-          // surface instead, with no text below.
-          color: suppressed
-              ? theme.colorScheme.surface
-              : epgGenreTileColor(
-                  genreLevel1: event.genreLevel1,
-                  surface: theme.colorScheme.surface,
-                  fallback: theme.colorScheme.surfaceContainerHighest,
-                ),
-          borderRadius: BorderRadius.circular(3),
-          // Tiles too short for their text must not paint outside
-          // their box: spilled glyphs used to bleed into the tile
-          // below and get half-covered there (plan 22).
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(3),
-            onTap: () => showEpgEventDetail(
-              context,
-              reg: reg,
-              channel: channel,
-              channelName: channelName,
-              event: event,
-              onWatch: onWatch,
-              reservedSchedule: reservedSchedule,
-              onDeleteReserved: onDeleteReserved,
-            ),
-            child: suppressed
-                ? const SizedBox.expand()
-                : maxTitleLines >= 1
-                ? Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 2,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(timeText, style: timeStyle),
-                        if (title != null)
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: theme.textTheme.bodySmall,
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: maxTitleLines.clamp(1, 4),
-                            ),
-                          ),
-                      ],
-                    ),
-                  )
-                : Padding(
-                    // Compact form for tiles too short for two lines:
-                    // time and title share one small line.
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Text(
-                          timeText,
-                          style: timeStyle?.copyWith(fontSize: 10, height: 1.1),
-                        ),
-                        if (title != null) ...[
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              title,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                fontSize: 10,
-                                height: 1.1,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+        // The reserved marking (plan 120) is a foreground
+        // decoration under the frame styles: it paints over
+        // the tile's edge and leaves the genre tint inside
+        // untouched. The fill style instead paints the tile
+        // itself (the Material colour below), so it carries
+        // no foreground decoration.
+        foregroundDecoration: epgReservedForegroundDecoration(
+          reservedStyle,
+          reserved,
+        ),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Material(
+                // Tiles are tinted by the event's genre (plan 86,
+                // plan 85 item 10); events without a known genre
+                // keep the neutral colour they have always had.
+                // A suppressed genre (plan 95) paints the plain
+                // surface instead, with no text below. A reserved
+                // tile under the fill style paints in the
+                // reserved red instead of its tint.
+                color: suppressed
+                    ? theme.colorScheme.surface
+                    : filled
+                    ? epgReservedFrameColor
+                    : epgGenreTileColor(
+                        genreLevel1: event.genreLevel1,
+                        surface: theme.colorScheme.surface,
+                        fallback: theme.colorScheme.surfaceContainerHighest,
+                      ),
+                borderRadius: BorderRadius.circular(3),
+                // Tiles too short for their text must not paint outside
+                // their box: spilled glyphs used to bleed into the tile
+                // below and get half-covered there (plan 22).
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(3),
+                  onTap: () => showEpgEventDetail(
+                    context,
+                    reg: reg,
+                    channel: channel,
+                    channelName: channelName,
+                    event: event,
+                    onWatch: onWatch,
+                    reservedSchedule: reservedSchedule,
+                    onDeleteReserved: onDeleteReserved,
                   ),
-          ),
+                  child: suppressed
+                      ? const SizedBox.expand()
+                      : maxTitleLines >= 1
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(timeText, style: timeStyle),
+                                  const Spacer(),
+                                  for (final mark in titleMarks.attributeMarks)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 2),
+                                      child: BroadcastMarkBadge(
+                                        label: mark,
+                                        inverted: filled,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (title != null)
+                                Expanded(
+                                  child: BroadcastTitleText(
+                                    title: title,
+                                    style: titleStyle,
+                                    maxLines: maxTitleLines.clamp(1, 4),
+                                    inverted: filled,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Padding(
+                          // Compact form for tiles too short for two lines:
+                          // time and title share one small line.
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                timeText,
+                                style: timeStyle?.copyWith(
+                                  fontSize: 10,
+                                  height: 1.1,
+                                ),
+                              ),
+                              if (title != null) ...[
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: BroadcastTitleText(
+                                    title: title,
+                                    style: titleStyle?.copyWith(
+                                      fontSize: 10,
+                                      height: 1.1,
+                                    ),
+                                    inverted: filled,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                ),
+              ),
+            ),
+            // The frame-with-dot style's second cue: a dot
+            // at the tile's top-right corner, inside the
+            // frame. Pointer-transparent — the tile's tap
+            // keeps the whole surface.
+            if (epgReservedShowsDot(reservedStyle, reserved))
+              const Positioned(
+                top: 3,
+                right: 3,
+                child: IgnorePointer(child: EpgReservedDot()),
+              ),
+          ],
         ),
       ),
     );
@@ -1217,13 +1552,22 @@ class EpgEventDetailDialog extends StatelessWidget {
     // its cancel side (see confirmDialog).
     final tv = isTvVariant(context);
     return AlertDialog(
-      title: Text(event.title ?? '番組情報なし'),
+      title: BroadcastTitleText(title: event.title ?? '番組情報なし', maxLines: 3),
       content: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(channelName, style: theme.textTheme.bodySmall),
+            // The title's attribute marks as badges under
+            // the channel name (epg_title_badges.dart).
+            if (event.title != null &&
+                parseBroadcastTitleBadges(event.title!)
+                    .attributeMarks
+                    .isNotEmpty) ...[
+              const SizedBox(height: 6),
+              BroadcastMarkBadgesRow(title: event.title!),
+            ],
             if (genreLabel != null)
               Text('ジャンル: $genreLabel', style: theme.textTheme.bodySmall),
             Text(
