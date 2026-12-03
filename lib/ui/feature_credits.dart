@@ -37,6 +37,16 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、セリフの語尾を設定で自由に変更できるようにしました'
         '(語尾の設定は、ナスカを出現させると設定画面に現れます)。',
   ),
+  FeatureCredit(
+    name: 'Tailscale 連携',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        'Tailscale 経由で nasne につなぐ環境向けの起動時ガードです。'
+        'VPN が上がる前に通信を始めると発見や接続が長く固まるため、'
+        'nasne の応答が確認できるまで画面を待たせ、必要なら Tailscale の'
+        '自動接続や起動を案内します。接続が回復したら、古い接続を捨てて'
+        '情報を取り直します。設定画面から Tailscale アプリを開くこともできます。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

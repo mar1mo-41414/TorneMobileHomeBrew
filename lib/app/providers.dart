@@ -23,6 +23,7 @@ import 'log_export.dart';
 import 'log_folder.dart';
 import 'log_share.dart';
 import 'multicast_lock.dart';
+import 'tailscale.dart';
 import 'variant.dart';
 import 'wakelock.dart';
 
@@ -35,6 +36,39 @@ final httpClientProvider = Provider<http.Client>((ref) => http.Client());
 /// headless contexts. The player screen branches the mpv
 /// initialization on it (app/mpv_compat.dart).
 final androidSdkIntProvider = Provider<int?>((ref) => null);
+
+/// The Tailscale platform helper (plan 175; see
+/// app/tailscale.dart). Inert on non-Android platforms: every
+/// call answers its safe default there.
+final tailscaleHelperProvider = Provider<TailscaleHelper>(
+  (ref) => TailscaleHelper(),
+);
+
+/// Whether the Tailscale app is installed (plan 175). Always
+/// false off Android. The settings screen shows its Tailscale
+/// entry on this, and the startup guard reads it to decide
+/// whether it can apply at all.
+final tailscaleInstalledProvider = FutureProvider<bool>((ref) async {
+  final helper = ref.watch(tailscaleHelperProvider);
+  if (!helper.isAndroid) return false;
+  return helper.isTailscaleInstalled();
+});
+
+/// Signal counter bumped when the viewer launches Tailscale
+/// from inside the app (the settings entry), so the startup
+/// guard knows the app was left on purpose and, on return,
+/// waits for the unit and refreshes it (plan 175).
+class TailscaleLaunchSignalNotifier extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void notifyLaunched() => state++;
+}
+
+final tailscaleLaunchSignalProvider =
+    NotifierProvider<TailscaleLaunchSignalNotifier, int>(
+      TailscaleLaunchSignalNotifier.new,
+    );
 
 /// Sleep suppression for the player screen (plan 32, reworked in
 /// plan 35): a hand-rolled platform channel flips the OS switch

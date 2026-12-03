@@ -263,6 +263,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // hardware's, and the desktop builds are out of
           // scope (see player_hwdec_policy.dart).
           if (Platform.isAndroid) const VideoHwdecSetting(),
+          // The Tailscale entry (plan 175): Android only, and
+          // the tile itself renders nothing while the Tailscale
+          // app is absent.
+          if (Platform.isAndroid) const TailscaleLaunchTile(),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -735,6 +739,39 @@ class VideoHwdecSetting extends ConsumerWidget {
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
     }
+  }
+}
+
+/// The Tailscale entry (plan 175): opens the Tailscale app
+/// so the viewer can bring the VPN up before using a unit
+/// that sits on the tailnet, and tells the startup guard a
+/// launch happened, so returning to the app re-checks the
+/// unit and refreshes it. Renders nothing while the Tailscale
+/// app is not installed (or while that is still being
+/// determined): without the app there is nothing to open.
+class TailscaleLaunchTile extends ConsumerWidget {
+  const TailscaleLaunchTile({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final installed = ref.watch(tailscaleInstalledProvider).value ?? false;
+    if (!installed) return const SizedBox.shrink();
+    return ListTile(
+      leading: const Icon(Icons.vpn_lock),
+      title: const Text('Tailscale を開く'),
+      subtitle: const Text('外出先から nasne につなぐときは、Tailscale の VPN をオンにします'),
+      onTap: () async {
+        final launched = await ref
+            .read(tailscaleHelperProvider)
+            .launchTailscale();
+        if (!context.mounted) return;
+        if (launched) {
+          ref.read(tailscaleLaunchSignalProvider.notifier).notifyLaunched();
+        } else {
+          showSnack(context, 'Tailscale アプリを開けませんでした');
+        }
+      },
+    );
   }
 }
 
