@@ -48,7 +48,17 @@ import 'dart:typed_data';
 import '../diagnostics.dart';
 import '../errors.dart';
 import 'ake.dart';
+import 'chase_resume.dart';
 import 'pcp.dart';
+
+/// Sink for the always-on playback event ring (fork import):
+/// receives the proxy's session milestones — reconnects, the
+/// declared real end of a recording, stream ends — as safe
+/// facts only (names, counts, durations; never URLs or keys).
+typedef ProxyEventSink = void Function(
+  String event, [
+  Map<String, Object?> fields,
+]);
 
 /// The source's answer to a time-seek content request (plan 61):
 /// the open response plus the mapping the source declared in its
@@ -346,6 +356,10 @@ class DtcpProxy {
     bool autoReconnect = false,
     Future<void> Function()? onReauthenticate,
     List<Duration> reconnectBackoff = defaultReconnectBackoff,
+    ProxyEventSink? eventLog,
+    bool isChaseRecording = false,
+    ChaseStatusSource? chaseStatusSource,
+    Duration chaseWait = defaultChaseWait,
   }) : _window = _WindowCache(
          capBytes: windowCapBytesOverride ?? windowCapBytes,
        ),
@@ -361,7 +375,15 @@ class DtcpProxy {
        // ignore: prefer_initializing_formals
        _onReauthenticate = onReauthenticate,
        // ignore: prefer_initializing_formals
-       _reconnectBackoff = reconnectBackoff;
+       _reconnectBackoff = reconnectBackoff,
+       // ignore: prefer_initializing_formals
+       _eventLog = eventLog,
+       // ignore: prefer_initializing_formals
+       _isChaseRecording = isChaseRecording,
+       // ignore: prefer_initializing_formals
+       _chaseStatusSource = chaseStatusSource,
+       // ignore: prefer_initializing_formals
+       _chaseWait = chaseWait;
 
   final HttpServer _server;
 
@@ -392,6 +414,26 @@ class DtcpProxy {
 
   /// The backoff ladder for reconnect attempts (plan 129).
   final List<Duration> _reconnectBackoff;
+
+  /// The playback event ring sink (fork import), when wired.
+  final ProxyEventSink? _eventLog;
+
+  /// Chase playback (fork import): the content is a recording
+  /// still in progress, served unseekably from its head; the
+  /// stream ends at the write head and [_pump] resumes it with
+  /// a time seek while the recording continues.
+  final bool _isChaseRecording;
+
+  /// Samples whether the chase recording is still running.
+  final ChaseStatusSource? _chaseStatusSource;
+
+  /// The wait between a chase stream's end at the write head
+  /// and its resume: the head needs time to advance past the
+  /// resume point.
+  final Duration _chaseWait;
+
+  /// The default chase wait (see [_chaseWait]).
+  static const Duration defaultChaseWait = Duration(seconds: 4);
 
   /// Total plaintext size in bytes (recorded content only).
   final int? _totalBytes;
@@ -525,6 +567,10 @@ class DtcpProxy {
     bool autoReconnect = false,
     Future<void> Function()? onReauthenticate,
     List<Duration> reconnectBackoff = defaultReconnectBackoff,
+    ProxyEventSink? eventLog,
+    bool isChaseRecording = false,
+    ChaseStatusSource? chaseStatusSource,
+    Duration chaseWait = defaultChaseWait,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final proxy = DtcpProxy._(
@@ -542,6 +588,10 @@ class DtcpProxy {
       autoReconnect: autoReconnect,
       onReauthenticate: onReauthenticate,
       reconnectBackoff: reconnectBackoff,
+      eventLog: eventLog,
+      isChaseRecording: isChaseRecording,
+      chaseStatusSource: chaseStatusSource,
+      chaseWait: chaseWait,
     );
     server.listen(proxy._handle);
     diag(
@@ -669,6 +719,19 @@ class DtcpProxy {
     var lastMilestone = 0;
     var firstPlainLogged = false;
     var consecutiveErrors = 0;
+    // Chase resume state (fork import): the next attempt opens
+    // with a time seek at this position and discards this many
+    // plaintext bytes of overlap before queueing again. Both
+    // stay unset for the first attempt, which pulls from the
+    // head like any unseekable stream.
+    double? resumeAtSeconds;
+    var skipPlainBytes = 0;
+    // Plaintext actually handed to the queue in chase mode.
+    // Tracked apart from the decoded total (plainBytes): a
+    // resume re-decodes its overlap, so the decoded count runs
+    // ahead of the served position, and the chase arithmetic
+    // needs both (see chase_resume.dart).
+    var chaseServedPlainBytes = 0;
 
     void logEnd(String endKind) {
       _diag(
@@ -700,7 +763,34 @@ class DtcpProxy {
           DiagCategory.playback,
           'proxy: prefetch started, content GET started',
         );
-        final response = await _fetcher.openContent(_contentUrl);
+        final HttpClientResponse response;
+        if (resumeAtSeconds != null) {
+          final seeked = await _fetcher.openContentAtTime(
+            _contentUrl,
+            resumeAtSeconds,
+          );
+          response = seeked.response;
+          skipPlainBytes = chaseSkipPlainBytes(
+            plainBytesServed: chaseServedPlainBytes,
+            plainBytesDecoded: plainBytes,
+            cipherBytesServed: _cipherBytes,
+            resumeStartCipherByte: seeked.startByte,
+          );
+          _diag(
+            DiagCategory.playback,
+            'proxy: chase resume at ${resumeAtSeconds.toStringAsFixed(1)} s: '
+            'the source starts at cipher byte ${seeked.startByte}; '
+            'discarding $skipPlainBytes plaintext bytes of overlap',
+          );
+          _eventLog?.call('chase_resume', {
+            'atSec': resumeAtSeconds.round(),
+            'skipBytes': skipPlainBytes,
+            'plainBytes': chaseServedPlainBytes,
+          });
+          resumeAtSeconds = null;
+        } else {
+          response = await _fetcher.openContent(_contentUrl);
+        }
         final decryptor = PcpDecryptor(keyForLabel: _keyForLabel);
         final timed = response.timeout(
           stallTimeout,
@@ -735,8 +825,16 @@ class DtcpProxy {
             final pieces = await decryptor.add(chunk);
             packets = basePackets + decryptor.packetsDecrypted;
             plainBytes = basePlainBytes + decryptor.plaintextBytes;
-            for (final piece in pieces) {
+            for (var piece in pieces) {
               consecutiveErrors = 0;
+              if (skipPlainBytes > 0) {
+                if (piece.length <= skipPlainBytes) {
+                  skipPlainBytes -= piece.length;
+                  continue;
+                }
+                piece = Uint8List.sublistView(piece, skipPlainBytes);
+                skipPlainBytes = 0;
+              }
               if (!firstPlainLogged) {
                 firstPlainLogged = true;
                 _diag(
@@ -747,6 +845,7 @@ class DtcpProxy {
                 );
               }
               _queue.add(piece);
+              chaseServedPlainBytes += piece.length;
             }
             if (packets > lastMilestone &&
                 (packets == 1 || packets % 50 == 0)) {
@@ -766,6 +865,55 @@ class DtcpProxy {
         attemptError = e;
       }
 
+      // Chase (fork import): the attempt ended or broke at the
+      // recording's write head — a clean end, or the framing
+      // error catching up produces (plan 90). While the unit is
+      // still recording, wait for the head to advance and
+      // resume behind the served position; a committed refusal
+      // (the title is gone) and a finished recording fall
+      // through to the ordinary end below.
+      if (_isChaseRecording &&
+          !_stopRequested &&
+          !_downstreamGone &&
+          !_isCommittedRefusal(attemptError)) {
+        final status = await _sampleChaseStatus();
+        if (status != null && status.stillRecording) {
+          final resume = estimateChaseResumeSeconds(
+            plainBytesServed: chaseServedPlainBytes,
+            plainBytesDecoded: plainBytes,
+            cipherBytesServed: _cipherBytes,
+            status: status,
+            now: DateTime.now(),
+          );
+          if (resume != null) {
+            _diag(
+              DiagCategory.playback,
+              'proxy: chase: the stream reached the write head at '
+              '$chaseServedPlainBytes plaintext bytes served; the '
+              'recording continues, '
+              'resuming at ${resume.toStringAsFixed(1)} s after a '
+              '${_chaseWait.inSeconds} s wait',
+            );
+            _eventLog?.call('chase_wait', {
+              'plainBytes': chaseServedPlainBytes,
+              'waitSec': _chaseWait.inSeconds,
+            });
+            if (_chaseWait > Duration.zero) {
+              await Future<void>.delayed(_chaseWait);
+            }
+            if (_stopRequested || _downstreamGone) {
+              _queue.close();
+              return;
+            }
+            _fetcher.resetClient();
+            if (_shouldReauthenticate(attemptError, 1)) {
+              await _reauthenticateForReconnect('chase');
+            }
+            resumeAtSeconds = resume;
+            continue;
+          }
+        }
+      }
       // An error the reconnect machinery will not (or must not)
       // absorb surfaces exactly as it did before plan 129.
       if (attemptError != null &&
@@ -790,6 +938,11 @@ class DtcpProxy {
       if (attemptError == null && !unexpectedEof) {
         _queue.close();
         logEnd('the upstream ended the stream');
+        _eventLog?.call('stream_end', {
+          'kind': _isLive ? 'live' : 'recorded',
+          'plainBytes': plainBytes,
+          'ms': stopwatch.elapsedMilliseconds,
+        });
         return;
       }
       // A live drop: back off, drop the fetcher's pooled
@@ -803,6 +956,12 @@ class DtcpProxy {
         '(${attemptError ?? 'the stream ended'}); reconnect '
         'attempt $consecutiveErrors after ${delay.inMilliseconds} ms',
       );
+      _eventLog?.call('reconnect', {
+        'kind': 'live',
+        'attempt': consecutiveErrors,
+        'delayMs': delay.inMilliseconds,
+        'plainBytes': plainBytes,
+      });
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       if (_stopRequested || _downstreamGone) {
         _queue.close();
@@ -814,6 +973,31 @@ class DtcpProxy {
       }
     }
   }
+
+  /// Samples the chase recording's state; any failure reads as
+  /// "unknown", which ends the stream as an ordinary end — a
+  /// resume is never built on a state that could not be read.
+  Future<ChaseRecordingStatus?> _sampleChaseStatus() async {
+    final source = _chaseStatusSource;
+    if (source == null) return null;
+    try {
+      return await source();
+    } catch (e) {
+      _diag(
+        DiagCategory.playback,
+        'proxy: chase: sampling the recording state failed: $e',
+      );
+      return null;
+    }
+  }
+
+  /// A refusal no retry can change (the title is gone, the
+  /// seek is not implemented): chase resumes and reconnects
+  /// alike stop at these.
+  static bool _isCommittedRefusal(Object? error) =>
+      error is NasneError &&
+      error.category == NasneErrorCategory.http &&
+      (error.code == '404' || error.code == '406');
 
   /// Waits while the prefetch buffer is at the cap, until the
   /// player drains some of it or the session stops.
@@ -1433,6 +1617,12 @@ class DtcpProxy {
                 '$pos after ${delay.inMilliseconds} ms (attempt '
                 '$consecutiveReconnectErrors, err=$lastError)',
               );
+              _eventLog?.call('reconnect', {
+                'kind': 'recorded',
+                'attempt': consecutiveReconnectErrors,
+                'delayMs': delay.inMilliseconds,
+                'byte': pos,
+              });
               if (delay > Duration.zero) {
                 await Future<void>.delayed(delay);
               }
@@ -1530,6 +1720,10 @@ class DtcpProxy {
                 'at byte ${_window.end} of $total; treating it '
                 'as the end of the content',
               );
+              _eventLog?.call('eof_declared', {
+                'byte': _window.end,
+                'total': total,
+              });
               break;
             }
           }

@@ -28,8 +28,12 @@ const List<double> playbackSpeeds = [1.0, 1.25, 1.5, 2.0];
 
 /// Whether the speed control is offered at all: recorded
 /// playback only. A live stream cannot be fast-forwarded
-/// (see the library comment).
-bool canChangePlaybackSpeed({required bool live}) => !live;
+/// (see the library comment). Chase playback is excluded for
+/// the same reason (fork import): the stream is the recording
+/// as it is being written, with no reservoir ahead of the
+/// write head to catch up from.
+bool canChangePlaybackSpeed({required bool live, bool chase = false}) =>
+    !live && !chase;
 
 /// The user-facing label for [rate]: '1倍', '1.25倍',
 /// '1.5倍', '2倍'. Trailing zeros are dropped so the menu

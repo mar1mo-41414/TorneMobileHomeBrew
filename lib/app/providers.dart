@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
+import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
@@ -24,6 +25,7 @@ import 'file_pick.dart';
 import 'log_export.dart';
 import 'log_folder.dart';
 import 'log_share.dart';
+import 'playback_event_log.dart';
 import 'multicast_lock.dart';
 import 'variant.dart';
 import 'wakelock.dart';
@@ -458,6 +460,18 @@ final debugLogDownloadsExporterProvider = Provider<DebugLogDownloadsExporter?>((
   return DebugLogDownloadsExporter(storeDirectory: dir);
 });
 
+/// The always-on playback event ring (fork import): records
+/// playback session events even while debug mode is off, into
+/// `debug_logs/playback_events.log`, where the share / folder /
+/// Downloads-export paths above collect it together with the
+/// debug logs. Null when there is no store directory (tests /
+/// headless contexts) — recording then simply does not happen.
+final playbackEventLogProvider = Provider<PlaybackEventRingLog?>((ref) {
+  final dir = ref.watch(storeDirectoryProvider);
+  if (dir == null) return null;
+  return PlaybackEventRingLog(dir);
+});
+
 /// Picks a file's bytes for the credential import (plan 84).
 /// Unlike the log actions above this needs no store directory,
 /// so it is always available.
@@ -484,6 +498,8 @@ final playbackEngineProvider = Provider<PlaybackEngine>(
     // built for. Other platforms keep the previous behaviour.
     autoReconnect: Platform.isAndroid,
     bufferSecondsSource: () => ref.read(playbackBufferProvider),
+    eventLog: (event, [fields = const {}]) =>
+        ref.read(playbackEventLogProvider)?.record(event, fields),
     akeConnectionFactory: (host, port) =>
         nativeAkeConnectionFactory(host, port, diag: ref.read(diagLogProvider)),
   ),
@@ -522,6 +538,7 @@ DeviceServices assembleDeviceServices(
   SrmStore? srmStore,
   DiagLog? diagLog,
   int Function()? bufferSecondsSource,
+  PlaybackEventSink? eventLog,
 }) {
   final device = describedDevice ?? NasneDevice.direct(reg.host);
   final plain = WebApiTransport(reg.host, client: client);
@@ -556,21 +573,41 @@ DeviceServices assembleDeviceServices(
       cacheHost: reg.host,
     ),
   );
+  final catalog = SoapTitleCatalogService(
+    soap: soap,
+    xsrsControlUrl: xsrs,
+    webApi: plain,
+    metadata: metadata,
+    pvrControlUrl: pvr,
+  );
   return DeviceServices(
     deviceInfo: WebApiDeviceInfoService(plain),
     settings: WebApiSettingsService(authed),
     schedules: SoapScheduleService(soap: soap, controlUrl: xsrs),
-    titles: SoapTitleCatalogService(
-      soap: soap,
-      xsrsControlUrl: xsrs,
-      webApi: plain,
-      metadata: metadata,
-      pvrControlUrl: pvr,
-    ),
+    titles: catalog,
     metadata: metadata,
     live: DlnaLiveCatalogService(metadata: metadata),
     playback: DtcpPlaybackEngine(
       bufferSecondsSource: bufferSecondsSource,
+      eventLog: eventLog,
+      chaseStatusSource: (title) async {
+        // Chase playback state (fork import): the catalog's
+        // fresh list carries the title's current recording
+        // flag and growing size snapshot.
+        final titles = await catalog.listTitles(withMetadata: false);
+        for (final t in titles) {
+          if (t.id == title.id) {
+            return ChaseRecordingStatus(
+              stillRecording: t.recordingFlag,
+              cleartextSize: t.res.isEmpty
+                  ? null
+                  : (t.originalRes ?? t.res.first).cleartextSize,
+              scheduledStart: t.scheduledStart ?? title.scheduledStart,
+            );
+          }
+        }
+        return const ChaseRecordingStatus(stillRecording: false);
+      },
       autoReconnect: Platform.isAndroid,
       credentialStore: credentialStore ?? SecureCredentialStore(),
       srmStore:
@@ -596,6 +633,8 @@ final deviceServicesProvider = Provider.family<DeviceServices, RegisteredNasne>(
     srmStore: ref.watch(srmStoreProvider),
     diagLog: ref.watch(diagLogProvider),
     bufferSecondsSource: () => ref.read(playbackBufferProvider),
+    eventLog: (event, [fields = const {}]) =>
+        ref.read(playbackEventLogProvider)?.record(event, fields),
   ),
 );
 

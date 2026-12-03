@@ -12,12 +12,25 @@ import '../diagnostics.dart';
 import '../dtcp/ake.dart';
 import '../dtcp/credential_store.dart';
 import '../dtcp/dtcp_crypto.dart';
+import '../dtcp/chase_resume.dart';
 import '../dtcp/dtcp_proxy.dart';
 import '../errors.dart';
 import '../playback_buffer.dart';
 import '../models/live_channel.dart';
 import '../models/title.dart';
 import 'interfaces.dart';
+
+/// Sink for the always-on playback event ring (fork import):
+/// the app layer hands the engine a recorder for its ring file,
+/// so session starts, stage outcomes, re-authentications and
+/// ends are on record even while the plan-28 debug mode is off.
+/// Events carry safe facts only — stage names, outcomes, error
+/// categories, counts and durations; never URLs, titles,
+/// credential material or keys (the diagnostics hard rule).
+typedef PlaybackEventSink = void Function(
+  String event, [
+  Map<String, Object?> fields,
+]);
 
 /// Supplies exchange keys to the proxy's decryptor (plan 29).
 ///
@@ -36,8 +49,12 @@ class PlaybackKeySource {
     required ExchangeKeySession session,
     required Future<ExchangeKeySession> Function() reauthenticate,
     this.diag = const DiagLog.none(),
+    this.eventLog,
   }) : _session = session, // ignore: prefer_initializing_formals
        _reauthenticate = reauthenticate; // ignore: prefer_initializing_formals
+
+  /// The playback event ring sink, when the app wired one.
+  final PlaybackEventSink? eventLog;
 
   ExchangeKeySession _session;
   final Future<ExchangeKeySession> Function() _reauthenticate;
@@ -100,6 +117,7 @@ class PlaybackKeySource {
   /// session's first exchange key is bounded like the start
   /// path's.
   Future<void> forceReauthenticate() async {
+    eventLog?.call('reauth', {'reason': 'forced'});
     final fresh = await _reauthenticateOnce();
     await fresh.waitFirstExchangeKey(timeout: const Duration(seconds: 20));
   }
@@ -126,6 +144,8 @@ class DtcpPlaybackEngine implements PlaybackEngine {
     required this.credentialStore,
     required SrmStore srmStore,
     this.diag = const DiagLog.none(),
+    this.eventLog,
+    this.chaseStatusSource,
     this.autoReconnect = false,
     AkeConnectionFactory? akeConnectionFactory,
     AkeClient Function(DeviceCredentials credentials)? clientFactory,
@@ -153,6 +173,19 @@ class DtcpPlaybackEngine implements PlaybackEngine {
 
   /// Diagnostics sink (plan 28), categories playback/network/ake.
   final DiagLog diag;
+
+  /// The playback event ring sink (fork import), when the app
+  /// wired one. Independent of [diag]: the ring records even
+  /// while debug mode is off.
+  final PlaybackEventSink? eventLog;
+
+  /// Samples a recording-in-progress title's current state for
+  /// chase playback (fork import): whether it is still being
+  /// recorded, its current size snapshot and its start. The app
+  /// wires the title catalog into this; without it, a chase
+  /// stream simply ends at the write head like any stream.
+  final Future<ChaseRecordingStatus?> Function(RecordedTitle title)?
+  chaseStatusSource;
 
   /// Whether the proxy recovers upstream drops automatically
   /// (plan 129): live streams reconnect with backoff and a
@@ -188,13 +221,27 @@ class DtcpPlaybackEngine implements PlaybackEngine {
       'res quality=${res.quality ?? '(none)'}; '
       'credentials -> HEAD -> AKE -> proxy',
     );
+    // Chase playback (fork import): a title still being
+    // recorded plays from its head while the unit keeps
+    // writing (plan 90). Its res carries no duration, so it is
+    // unseekable by construction; the proxy is told it is a
+    // chase, and resumes at the write head while the recording
+    // continues.
+    final isChase = title.recordingFlag;
+    eventLog?.call('start', {
+      'kind': isChase ? 'chase' : 'recorded',
+      'quality': res.quality ?? 'none',
+      'seekable': res.cleartextSize != null && res.duration != null,
+    });
     // Recorded content is seekable when the res carries both the
     // plaintext size and the duration (plan 61); the proxy falls
     // back to the unseekable stream when either is missing.
     return _start(
       res,
-      seekTotalBytes: res.cleartextSize,
-      seekTotalDuration: res.duration,
+      seekTotalBytes: isChase ? null : res.cleartextSize,
+      seekTotalDuration: isChase ? null : res.duration,
+      isChaseRecording: isChase,
+      chaseTitle: isChase ? title : null,
     );
   }
 
@@ -211,6 +258,7 @@ class DtcpPlaybackEngine implements PlaybackEngine {
       'res quality=${res.quality ?? '(none)'}; '
       'credentials -> HEAD -> AKE -> proxy',
     );
+    eventLog?.call('start', {'kind': 'live', 'quality': res.quality ?? 'none'});
     return _start(res, isLive: true);
   }
 
@@ -219,6 +267,8 @@ class DtcpPlaybackEngine implements PlaybackEngine {
     int? seekTotalBytes,
     Duration? seekTotalDuration,
     bool isLive = false,
+    bool isChaseRecording = false,
+    RecordedTitle? chaseTitle,
   }) async {
     final stopwatch = Stopwatch()..start();
     var stage = 'credentials';
@@ -270,6 +320,7 @@ class DtcpPlaybackEngine implements PlaybackEngine {
           return freshClient.connect(host, port);
         },
         diag: diag,
+        eventLog: eventLog,
       );
       final bufferSeconds =
           _bufferSecondsSource?.call() ?? playbackBufferStandardSeconds;
@@ -286,11 +337,16 @@ class DtcpPlaybackEngine implements PlaybackEngine {
         keyForLabel: keySource.keyForLabel,
         fetcher: fetcher,
         diag: diag,
+        eventLog: eventLog,
         totalBytes: seekTotalBytes,
         totalDuration: seekTotalDuration,
         windowCapBytesOverride: bufferCapBytes,
         prefetchCapBytesOverride: bufferCapBytes,
         isLive: isLive,
+        isChaseRecording: isChaseRecording,
+        chaseStatusSource: isChaseRecording && chaseTitle != null
+            ? () async => chaseStatusSource?.call(chaseTitle)
+            : null,
         autoReconnect: autoReconnect,
         onReauthenticate: autoReconnect ? keySource.forceReauthenticate : null,
       );
@@ -299,9 +355,15 @@ class DtcpPlaybackEngine implements PlaybackEngine {
         'playback ready at ${proxy.uri} '
         '(${stopwatch.elapsedMilliseconds} ms)',
       );
-      return _DtcpPlaybackSession(proxy, keySource, fetcher);
+      eventLog?.call('ready', {'ms': stopwatch.elapsedMilliseconds});
+      return _DtcpPlaybackSession(proxy, keySource, fetcher, eventLog);
     } catch (e) {
       diag(DiagCategory.playback, 'failed at stage "$stage": $e');
+      eventLog?.call('start_failed', {
+        'stage': stage,
+        'category': e is NasneError ? e.category.name : 'unknown',
+        'ms': stopwatch.elapsedMilliseconds,
+      });
       if (session != null) await session.close();
       fetcher.close();
       rethrow;
@@ -310,11 +372,17 @@ class DtcpPlaybackEngine implements PlaybackEngine {
 }
 
 class _DtcpPlaybackSession implements PlaybackSession {
-  _DtcpPlaybackSession(this._proxy, this._keySource, this._fetcher);
+  _DtcpPlaybackSession(
+    this._proxy,
+    this._keySource,
+    this._fetcher,
+    this._eventLog,
+  );
 
   final DtcpProxy _proxy;
   final PlaybackKeySource _keySource;
   final DtcpMediaFetcher _fetcher;
+  final PlaybackEventSink? _eventLog;
   bool _stopped = false;
 
   @override
@@ -324,6 +392,7 @@ class _DtcpPlaybackSession implements PlaybackSession {
   Future<void> stop() async {
     if (_stopped) return;
     _stopped = true;
+    _eventLog?.call('session_stop');
     await _proxy.stop();
     await _keySource.currentSession.close();
     _fetcher.close();

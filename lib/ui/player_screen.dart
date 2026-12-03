@@ -193,6 +193,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../app/mpv_compat.dart';
 import '../app/variant.dart';
+import '../app/playback_event_log.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
 import 'epg_screen.dart' show showEpgEventDetail;
@@ -204,6 +205,7 @@ import 'player_mini_guide.dart';
 import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
 import 'player_seek_policy.dart';
+import 'player_next_episode_policy.dart';
 import 'player_speed_policy.dart';
 import 'player_teardown_policy.dart';
 import 'player_track_policy.dart';
@@ -253,6 +255,12 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.zapIndex = 0,
     this.miniGuideReg,
     this.loadMiniGuide,
+    this.currentEpisode,
+    this.nextEpisode,
+    this.onPlayNextEpisode,
+    this.onEpisodeCompleted,
+    this.chase = false,
+    this.onChaseFollowNext,
   });
 
   /// Display heading: a recording's title, or a live channel's
@@ -320,8 +328,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// offers no movement.
   final List<PlayerZapTarget>? zapTargets;
 
-  /// Where [zapTargets] starts: the index of the channel
-  /// [session] is playing.
+  /// The index of the currently playing channel in
+  /// [zapTargets].
   final int zapIndex;
 
   /// The all-channel mini guide (player_mini_guide.dart,
@@ -332,6 +340,43 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// not wire — keeps the player without the strip.
   final RegisteredNasne? miniGuideReg;
   final Future<List<MiniGuideEntry>> Function()? loadMiniGuide;
+
+  /// The recorded episode this playback is of, when the caller
+  /// knows it as a title (fork import: next-episode autoplay).
+  /// Null for live playback and for callers that do not track
+  /// episodes; the next-episode advance then never arms.
+  final RecordedTitle? currentEpisode;
+
+  /// The next episode of the same series, resolved by the
+  /// caller; null when there is none (or autoplay is off — the
+  /// caller withholds the episode rather than the player
+  /// consulting the setting).
+  final RecordedTitle? nextEpisode;
+
+  /// Starts [nextEpisode] (and resolves the one after it) when
+  /// the current episode ends. See player_next_episode_policy.
+  final NextEpisodeStarter? onPlayNextEpisode;
+
+  /// Called with an episode that played to its end because the
+  /// next one took over, so the caller can settle its resume
+  /// point (a finished episode reports position zero). The
+  /// final episode of a viewing goes through [onResumePosition]
+  /// as usual instead.
+  final void Function(RecordedTitle finished)? onEpisodeCompleted;
+
+  /// Chase playback (fork import): this viewing is of a
+  /// recording still in progress. The player shows the
+  /// recording state, offers no speed control (the policy
+  /// excludes it) and no resume reporting — the caller simply
+  /// withholds [onResumePosition] for a chase.
+  final bool chase;
+
+  /// When a chase viewing's recording ends, the caller can
+  /// start the following programme's chase (the same channel's
+  /// next slot, itself recording); the player then swaps to it
+  /// in place. Null — or a null answer — ends the viewing as an
+  /// ordinary completion.
+  final NextEpisodeStarter? onChaseFollowNext;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -484,6 +529,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// teardown (see player_teardown_policy).
   late final DiagLog _diag;
 
+  /// The always-on playback event ring (fork import), captured
+  /// in [initState] like [_diag]: the screen's milestones —
+  /// opens, completions, interruptions, errors — are recorded
+  /// even while debug mode is off. Null when the app has no
+  /// store directory (tests / headless contexts).
+  late final PlaybackEventRingLog? _eventLog;
+
+  /// The episode currently on screen and the one after it
+  /// (fork import); seeded from the widget and advanced by
+  /// each next-episode switch.
+  RecordedTitle? _currentEpisode;
+  RecordedTitle? _nextEpisode;
+
+  /// The viewer closed the next-episode countdown card for
+  /// this episode: no card, no automatic advance.
+  bool _nextDismissed = false;
+
+  /// A next-episode switch is in flight; player events in the
+  /// window are reconciled the way a zap reconciles them.
+  bool _switchingNext = false;
+
+  /// Whole seconds left on the countdown card, when it shows.
+  int? _countdownSeconds;
+
+  void _ring(String event, [Map<String, Object?> fields = const {}]) {
+    _eventLog?.record(event, fields);
+  }
+
   /// The session currently playing: [PlayerScreen.session]
   /// at the first open, and the zap target's own session
   /// after a channel switch (see _zapTo). Leaving the
@@ -610,6 +683,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void initState() {
     super.initState();
     _diag = ref.read(diagLogProvider);
+    _eventLog = ref.read(playbackEventLogProvider);
+    _currentEpisode = widget.currentEpisode;
+    _nextEpisode = widget.nextEpisode;
     _tvVariant = ref.read(appVariantProvider).isTv;
     _session = widget.session;
     _zapIndex = widget.zapIndex;
@@ -707,11 +783,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _player.stream.completed.listen((completed) {
         _diag(DiagCategory.playback, 'player: completed=$completed');
         _completed = completed;
+        if (completed) {
+          _ring('completed', {
+            'live': widget.live,
+            'positionSec': _lastPosition.inSeconds,
+          });
+          if (widget.chase &&
+              widget.onChaseFollowNext != null &&
+              !_switchingNext) {
+            unawaited(_followChaseNext());
+          } else if (_nextEpisode != null &&
+              !_nextDismissed &&
+              !_switchingNext) {
+            unawaited(_switchToNextEpisode());
+          }
+        }
       }),
     );
     _subscriptions.add(
       _player.stream.position.listen((position) {
         _lastPosition = position;
+        _updateNextCountdown(position);
       }),
     );
     _subscriptions.add(
@@ -788,6 +880,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
         _wakelockSession.setPlaying(false);
         _watchdog?.cancel();
+        _ring('player_error', {'live': widget.live, 'started': _playing});
         if (!mounted) return;
         if (_playing) {
           // The failure arrived after playback had started
@@ -816,6 +909,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: no playback within ${startTimeout.inSeconds} seconds; '
       'showing a timeout error',
     );
+    _ring('start_timeout', {'timeoutSec': startTimeout.inSeconds});
     setState(
       () => _error =
           '再生が開始できませんでした (${startTimeout.inSeconds} 秒以内に'
@@ -854,6 +948,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: playback did not recover; showing the '
       'interruption notice (plan 80)',
     );
+    _ring('interrupted', {'positionSec': _lastPosition.inSeconds});
     setState(() => _interrupted = true);
   }
 
@@ -1042,6 +1137,172 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
   }
 
+  /// Continues a chase into the following programme (fork
+  /// import): the recording this viewing chased has ended, and
+  /// the caller's starter begins chasing the next slot's
+  /// recording. The swap follows the next-episode pattern; the
+  /// viewing stays a chase throughout.
+  Future<void> _followChaseNext() async {
+    final starter = widget.onChaseFollowNext;
+    final finished = _currentEpisode;
+    if (starter == null || finished == null || _switchingNext) return;
+    _switchingNext = true;
+    _diag(
+      DiagCategory.playback,
+      'player: chase: following into the next programme',
+    );
+    _ring('chase_follow');
+    try {
+      await _session.stop();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: chase follow: stop failed: $e');
+    }
+    if (!mounted) return;
+    final NextEpisodePlayback? started;
+    try {
+      started = await starter(finished);
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: chase follow: start failed: $e');
+      if (mounted) setState(() => _switchingNext = false);
+      return;
+    }
+    if (started == null) {
+      if (mounted) setState(() => _switchingNext = false);
+      return;
+    }
+    final playback = started;
+    if (!mounted) {
+      await playback.session.stop();
+      return;
+    }
+    _session = playback.session;
+    _watchdog?.cancel();
+    _watchdog = Timer(startTimeout, _onStartTimeout);
+    _stallTimer?.cancel();
+    _playing = false;
+    _playingNow = false;
+    _completed = false;
+    _bufferingSincePlaying = false;
+    setState(() {
+      _currentEpisode = playback.title;
+      _interrupted = false;
+      _interruptDetail = null;
+      _error = null;
+      _tracks = const Tracks();
+      _selectedTrack = const Track();
+    });
+    await _open();
+    if (!mounted) return;
+    setState(() {
+      _switchingNext = false;
+      if (_playingNow) {
+        _playing = true;
+        _watchdog?.cancel();
+      }
+    });
+  }
+
+  /// Keeps the next-episode countdown card in step with the
+  /// playback position (fork import). Only visibility / second
+  /// changes touch the state, so the per-position events do
+  /// not rebuild the screen.
+  void _updateNextCountdown(Duration position) {
+    if (!mounted || _nextEpisode == null) return;
+    final state = nextEpisodeCountdownState(
+      live: widget.live,
+      hasNext: true,
+      dismissed: _nextDismissed,
+      switching: _switchingNext,
+      interrupted: _interrupted,
+      hasError: _error != null,
+      position: position,
+      duration: _player.state.duration,
+    );
+    final next = state.visible ? state.remainingSeconds : null;
+    if (next != _countdownSeconds) {
+      setState(() => _countdownSeconds = next);
+    }
+  }
+
+  /// Advances to the next episode in place (fork import), on
+  /// the pattern of a channel zap: the finished episode's
+  /// session stops, the caller's starter begins the next one,
+  /// and this screen opens it with its state reset. The
+  /// finished episode is reported through [onEpisodeCompleted]
+  /// before the swap, so its resume point settles as watched
+  /// to the end.
+  Future<void> _switchToNextEpisode() async {
+    final next = _nextEpisode;
+    final starter = widget.onPlayNextEpisode;
+    if (next == null || starter == null || _switchingNext) return;
+    _switchingNext = true;
+    final finished = _currentEpisode;
+    _diag(
+      DiagCategory.playback,
+      'player: advancing to the next episode "${next.title}"',
+    );
+    _ring('next_episode', {'positionSec': _lastPosition.inSeconds});
+    if (finished != null) {
+      widget.onEpisodeCompleted?.call(finished);
+    }
+    try {
+      await _session.stop();
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: next: old session stop failed: $e');
+    }
+    if (!mounted) return;
+    final NextEpisodePlayback? started;
+    try {
+      started = await starter(next);
+    } catch (e) {
+      _diag(DiagCategory.playback, 'player: next: start failed: $e');
+      if (mounted) {
+        setState(() {
+          _switchingNext = false;
+          _error = '$e';
+        });
+      }
+      return;
+    }
+    if (started == null) {
+      if (mounted) setState(() => _switchingNext = false);
+      return;
+    }
+    final playback = started;
+    if (!mounted) {
+      await playback.session.stop();
+      return;
+    }
+    _session = playback.session;
+    _watchdog?.cancel();
+    _watchdog = Timer(startTimeout, _onStartTimeout);
+    _stallTimer?.cancel();
+    _playing = false;
+    _playingNow = false;
+    _completed = false;
+    _bufferingSincePlaying = false;
+    setState(() {
+      _currentEpisode = playback.title;
+      _nextEpisode = playback.followingEpisode;
+      _nextDismissed = false;
+      _countdownSeconds = null;
+      _interrupted = false;
+      _interruptDetail = null;
+      _error = null;
+      _tracks = const Tracks();
+      _selectedTrack = const Track();
+    });
+    await _open();
+    if (!mounted) return;
+    setState(() {
+      _switchingNext = false;
+      if (_playingNow) {
+        _playing = true;
+        _watchdog?.cancel();
+      }
+    });
+  }
+
   /// Applies the caption selection for the current toggle
   /// state (plan 53): the first caption track when on, and
   /// mpv's no-track selection when off — the off case is what
@@ -1100,6 +1361,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: playback rate -> ${playbackSpeedLabel(rate)} '
       '(user selection)',
     );
+    _ring('rate', {'rate': rate});
     try {
       await _player.setRate(rate);
     } catch (e) {
@@ -1400,6 +1662,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       await _player.open(Media(_session.mediaUri.toString(), start: start));
       _diag(DiagCategory.playback, 'player: open completed');
+      _ring('open', {'live': widget.live, 'startSec': start?.inSeconds ?? 0});
       await _logDecodeStatus();
       await _applySubtitleSelection();
       _opening = false;
@@ -1826,7 +2089,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final bottomViewPadding = MediaQuery.viewPaddingOf(context).bottom;
     return Scaffold(
       appBar: AppBar(
-        title: _canZap ? _buildZapTitle(context) : Text(widget.title),
+        title: _canZap
+            ? _buildZapTitle(context)
+            : widget.chase
+            ? Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _currentEpisode?.title ?? widget.title,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Chip(
+                    avatar: Icon(
+                      Icons.fiber_manual_record,
+                      size: 14,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    label: const Text('録画中'),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              )
+            : Text(_currentEpisode?.title ?? widget.title),
         actions: [
           if (_canMiniGuide)
             IconButton(
@@ -1834,7 +2120,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               icon: const Icon(Icons.view_list),
               onPressed: () => unawaited(_toggleMiniGuide()),
             ),
-          if (canChangePlaybackSpeed(live: widget.live))
+          if (canChangePlaybackSpeed(live: widget.live, chase: widget.chase))
             PopupMenuButton<double>(
               tooltip: '再生速度',
               initialValue: _playbackRate,
@@ -1971,8 +2257,57 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       onClose: () => unawaited(_toggleMiniGuide()),
                     ),
                   ),
+                if (_countdownSeconds != null && _nextEpisode != null)
+                  _buildNextEpisodeCard(),
               ],
             ),
+    );
+  }
+
+  /// The next-episode countdown card (fork import): sits over
+  /// the lower right of the picture in the last seconds of an
+  /// episode, naming what plays next and when. "Play now"
+  /// advances at once; closing the card dismisses the advance
+  /// for this episode (the recording then just ends).
+  Widget _buildNextEpisodeCard() {
+    final next = _nextEpisode!;
+    return Positioned(
+      right: 16,
+      bottom: 88,
+      child: Card(
+        key: const ValueKey('next-episode-card'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '次の話: ${next.title}',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text('あと $_countdownSeconds 秒で再生します'),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _nextDismissed = true;
+                      _countdownSeconds = null;
+                    }),
+                    child: const Text('閉じる'),
+                  ),
+                  FilledButton(
+                    onPressed: () => unawaited(_switchToNextEpisode()),
+                    child: const Text('今すぐ再生'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

@@ -12,6 +12,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
 import 'home_assistant_overlay.dart';
+import 'rec_ng_dismissal.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -337,29 +338,108 @@ class _RecNgSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final recNg = ref.watch(recNgProvider(reg));
+    final dismissedKeys = ref.watch(dismissedRecNgKeysProvider);
     return SectionCard(
       title: '録画失敗',
       icon: Icons.videocam_off_outlined,
-      child: asyncSection(
-        recNg,
-        (items) => items.isEmpty
-            ? const Text('録画失敗はありません')
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final item in items)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: asyncSection(recNg, (items) {
+        // Dismissed entries (fork import) leave this app's
+        // displays only; the unit's list is read-only and
+        // keeps its history.
+        final visible = visibleRecNgItems(reg, items, dismissedKeys);
+        final hiddenCount = items.length - visible.length;
+        if (visible.isEmpty) {
+          return Text(
+            hiddenCount > 0
+                ? '表示中の録画失敗はありません (確認済み $hiddenCount 件を非表示中)'
+                : '録画失敗はありません',
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final item in visible)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
                       child: Text(
                         '${item.startTime != null ? formatDateTimeJst(item.startTime!) : ''}'
                         ' ${item.title ?? '(タイトルなし)'}',
                       ),
                     ),
-                ],
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      tooltip: '確認済みとして非表示にする',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _dismissOne(context, ref, item),
+                    ),
+                  ],
+                ),
               ),
-        onRetry: () => ref.invalidate(recNgProvider(reg)),
-      ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => _dismissAll(context, ref, visible),
+                child: const Text('すべて確認済みにする'),
+              ),
+            ),
+            if (hiddenCount > 0)
+              Text(
+                '確認済み $hiddenCount 件を非表示中',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          ],
+        );
+      }, onRetry: () => ref.invalidate(recNgProvider(reg))),
     );
+  }
+
+  Future<void> _dismissOne(
+    BuildContext context,
+    WidgetRef ref,
+    RecNgItem item,
+  ) async {
+    final key = recNgDismissKey(reg, item);
+    await ref.read(dismissedRecNgKeysProvider.notifier).dismiss(key);
+    if (!context.mounted) return;
+    // The dismissal is display-side and reversible: the snack
+    // offers the way back, so a stray tap costs nothing.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('録画失敗を確認済みにしました'),
+          action: SnackBarAction(
+            label: '元に戻す',
+            onPressed: () =>
+                ref.read(dismissedRecNgKeysProvider.notifier).restore(key),
+          ),
+        ),
+      );
+  }
+
+  Future<void> _dismissAll(
+    BuildContext context,
+    WidgetRef ref,
+    List<RecNgItem> visible,
+  ) async {
+    final ok = await confirmDialog(
+      context,
+      title: '録画失敗をすべて確認済みにする',
+      message:
+          '表示中の録画失敗 ${visible.length} 件をすべて確認済みとして、'
+          'このアプリの表示から外しますか？\n'
+          '(nasne 本体の履歴は消去されません。再インストールすると再表示されます)',
+      confirmLabel: 'すべて確認済みにする',
+    );
+    if (!ok) return;
+    await ref.read(dismissedRecNgKeysProvider.notifier).dismissAll([
+      for (final item in visible) recNgDismissKey(reg, item),
+    ]);
+    if (context.mounted) showSnack(context, '録画失敗をすべて確認済みにしました');
   }
 }
 

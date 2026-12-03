@@ -282,6 +282,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
             ),
+          SwitchListTile(
+            title: const Text('次の話を自動再生'),
+            subtitle: const Text('シリーズの録画を再生し終えたら、続けて次の話を再生します'),
+            value: ref.watch(autoPlayNextEpisodeProvider),
+            onChanged: (value) =>
+                ref.read(autoPlayNextEpisodeProvider.notifier).set(value),
+          ),
           const Divider(),
           _sectionTitle(context, '録画再生 (DTCP-IP)'),
           ListTile(
@@ -316,6 +323,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(debugSettingsProvider.notifier).setMaster(value),
           ),
+          if (storeDir != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Text(
+                '再生の開始・終了・中断などの節目は、デバッグモードがオフでも'
+                '再生イベントログ (debug_logs/playback_events.log) に常時記録されます。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           if (debugSettings.master) ...[
             for (final category in DiagCategory.values)
               SwitchListTile(
@@ -354,7 +370,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 builder: (tileContext) => ListTile(
                   leading: const Icon(Icons.share),
                   title: const Text('デバッグログを共有'),
-                  subtitle: const Text('保存済みの診断ログファイルを共有シートで送ります'),
+                  subtitle: const Text(
+                    '保存済みの診断ログファイルを共有シートで送ります'
+                    ' (再生イベントログは常時記録され、合わせて送られます)',
+                  ),
                   enabled: !_sharingLogs,
                   onTap: _sharingLogs
                       ? null
