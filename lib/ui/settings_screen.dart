@@ -377,6 +377,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               onTap: _exportingLogs ? null : _exportDebugLogs,
             ),
           const Divider(),
+          _sectionTitle(context, '起動'),
+          const StartTabSetting(),
+          const Divider(),
           const AppInfoSection(),
           TvFocusAnchor(
             child: Padding(
@@ -762,6 +765,66 @@ class VideoHwdecSetting extends ConsumerWidget {
 /// opens the picker dialog. The guide reads the value as
 /// it builds, so a change applies at once — no "from the
 /// next start" caveat like the playback settings carry.
+/// The start tab setting (state.dart's StartTabNotifier,
+/// adopted from nullpon19's fork): which tab the app
+/// opens on at the next launch. The picker is the same
+/// radio dialog as the reserved style's; on TV the
+/// current choice takes the dialog's initial focus.
+class StartTabSetting extends ConsumerWidget {
+  const StartTabSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = ref.watch(startTabProvider).tab;
+    return ListTile(
+      leading: const Icon(Icons.tab),
+      title: const Text('起動時に開く画面'),
+      subtitle: Text(appTabLabels[current]),
+      onTap: () => _pick(context, ref, current),
+    );
+  }
+
+  Future<void> _pick(BuildContext context, WidgetRef ref, int current) async {
+    final tv = isTvVariant(context);
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('起動時に開く画面'),
+          content: SizedBox(
+            width: 320,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: appTabLabels.length,
+              itemBuilder: (context, index) {
+                return ListTile(
+                  autofocus: tv && index == current,
+                  leading: Icon(
+                    index == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(appTabLabels[index]),
+                  onTap: () => Navigator.pop(context, index),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(startTabProvider.notifier).set(picked);
+    }
+  }
+}
+
 class EpgReservedStyleSetting extends ConsumerWidget {
   const EpgReservedStyleSetting({super.key});
 

@@ -116,6 +116,57 @@ final tabIndexProvider = NotifierProvider<TabIndexNotifier, int>(
   TabIndexNotifier.new,
 );
 
+/// The tab the app opens on (adopted from nullpon19's
+/// fork): one of the AppTabs indices, chosen in the
+/// settings. The state pairs the tab with whether the
+/// stored value has been read yet — the shell applies the
+/// start tab only once [restored] is true, and only
+/// while the viewer has not picked a tab themselves, so
+/// the asynchronous restore can never yank the app away
+/// from a tab the viewer already chose. Nothing stored
+/// (or an unreadable value) starts on Home, as before.
+class StartTabNotifier extends Notifier<({int tab, bool restored})> {
+  static const _key = 'start_tab';
+
+  @override
+  ({int tab, bool restored}) build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (!ref.mounted) return;
+      state = (tab: parseStartTab(value), restored: true);
+    });
+    return (tab: AppTabs.home, restored: false);
+  }
+
+  Future<void> set(int tab) async {
+    state = (tab: tab, restored: true);
+    await ref.read(keyValueStoreProvider).write(_key, '$tab');
+  }
+}
+
+/// Parses a stored start tab: a valid AppTabs index, or
+/// Home for anything else (absent, unparsable, out of
+/// range) — a corrupt value falls back to the historical
+/// start instead of breaking the launch.
+int parseStartTab(String? value) {
+  final parsed = int.tryParse(value ?? '');
+  if (parsed == null || parsed < AppTabs.home || parsed > AppTabs.settings) {
+    return AppTabs.home;
+  }
+  return parsed;
+}
+
+final startTabProvider =
+    NotifierProvider<StartTabNotifier, ({int tab, bool restored})>(
+      StartTabNotifier.new,
+    );
+
+/// The six tabs' names, in AppTabs order: the settings'
+/// start-tab picker and any other tab naming outside the
+/// shell's own destinations.
+const appTabLabels = ['ホーム', 'TV視聴', '予約', '録画済み', '番組表', '設定'];
+
 // ---------------------------------------------------------------------------
 // Per-device data providers. The device is the truth; these are
 // display fetches with manual refresh via ref.invalidate (plan 12.7).

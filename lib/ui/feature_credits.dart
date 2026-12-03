@@ -90,6 +90,14 @@ const List<FeatureCredit> featureCredits = [
         '合わせ直します。ドラッグでの移動は従来どおり両方向に'
         '自由に動きます。',
   ),
+  FeatureCredit(
+    name: '起動高速化と開始画面設定',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
+    note:
+        'タブの画面を初めて開いたときにだけ作るようにして、起動時に'
+        '全画面を組み立てるコストをなくしました。設定の「起動時に'
+        '開く画面」で、次回起動に最初に開くタブを選べます。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
