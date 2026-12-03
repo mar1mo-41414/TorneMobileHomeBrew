@@ -18,6 +18,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/store_directory.dart';
 import '../core/core.dart';
+import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'error_messages.dart';
@@ -740,10 +741,11 @@ class VideoHwdecSetting extends ConsumerWidget {
 
 /// The app-information section at the foot of the settings
 /// screen, next to the version label (plan 166): the list of
-/// features adopted from outside implementations, and —
-/// once the Nasuka Easter egg has been found — the speech
-/// suffix setting. The suffix tile is part of the egg: it
-/// does not exist for a viewer who has never summoned the
+/// features adopted from outside implementations, the app
+/// icon picker (plan 173, always shown), and — once the
+/// Nasuka Easter egg has been found — the speech suffix
+/// setting. The suffix tile is part of the egg: it does not
+/// exist for a viewer who has never summoned the
 /// assistant.
 class AppInfoSection extends ConsumerWidget {
   const AppInfoSection({super.key});
@@ -769,6 +771,7 @@ class AppInfoSection extends ConsumerWidget {
             ),
           ),
         ),
+        const AppIconSetting(),
         if (assistant.everActivated) const NasukaSuffixSetting(),
       ],
     );

@@ -3,6 +3,7 @@ package com.markun.tmhb
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -153,6 +154,13 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "openUrl" -> result.success(openUrlInBrowser(call.arguments as? String))
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_ICON_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setIcon" -> result.success(setLauncherIcon(call.arguments as? String))
                     else -> result.notImplemented()
                 }
             }
@@ -511,6 +519,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /// Launcher icon switching (plan 173): enables the
+    /// activity-alias for the chosen icon id and disables the
+    /// other two, so the launcher shows the selected icon. The
+    /// aliases are declared in the manifest; DONT_KILL_APP
+    /// keeps the running process alive across the switch.
+    private fun setLauncherIcon(iconId: String?): Boolean {
+        val aliases = mapOf(
+            "new" to "com.markun.tmhb.IconNew",
+            "illustration" to "com.markun.tmhb.IconIllustration",
+            "legacy" to "com.markun.tmhb.IconLegacy",
+        )
+        val target = aliases[iconId] ?: return false
+        for ((_, className) in aliases) {
+            packageManager.setComponentEnabledSetting(
+                ComponentName(packageName, className),
+                if (className == target) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                },
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+        return true
+    }
+
     companion object {
         private const val MULTICAST_LOCK_CHANNEL = "com.markun.tmhb/multicast_lock"
         private const val WAKELOCK_CHANNEL = "com.markun.tmhb/wakelock"
@@ -519,6 +553,7 @@ class MainActivity : FlutterActivity() {
         private const val AKE_SOCKET_EVENTS_CHANNEL = "com.markun.tmhb/ake_socket_events"
         private const val CREDENTIAL_DOWNLOADS_CHANNEL = "com.markun.tmhb/credential_downloads"
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
+        private const val APP_ICON_CHANNEL = "com.markun.tmhb/app_icon"
         private const val REQUEST_READ_EXTERNAL_STORAGE = 7411
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
         private const val LOG_EXPORT_DIRECTORY_NAME = "tmhb-log"

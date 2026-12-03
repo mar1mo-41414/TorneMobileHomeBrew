@@ -36,6 +36,12 @@ import UIKit
     {
       ExternalBrowserHub.shared.register(messenger: browserRegistrar.messenger())
     }
+    // Native app icon channel (plan 173).
+    if let appIconRegistrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "AppIconChannels")
+    {
+      AppIconHub.shared.register(messenger: appIconRegistrar.messenger())
+    }
   }
 }
 
@@ -163,6 +169,48 @@ final class ExternalBrowserHub {
         }
         UIApplication.shared.open(url, options: [:]) { success in
           result(success)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+}
+
+/// Native app icon channel (plan 173): applies the icon the
+/// Dart side selected in the settings screen through
+/// `UIApplication.setAlternateIconName`. The primary icon (the
+/// plan-173 default) is selected with a nil name. Hosts that
+/// repackage the app — sideloading, LiveContainer — may refuse
+/// or ignore the change; the answer reports whether the
+/// platform took it, so a refusal is visible on the Dart side
+/// instead of the tap looking dead.
+final class AppIconHub {
+  static let shared = AppIconHub()
+
+  func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "com.markun.tmhb/app_icon", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "setIcon":
+        guard let icon = call.arguments as? String,
+          UIApplication.shared.supportsAlternateIcons
+        else {
+          result(false)
+          return
+        }
+        let name: String?
+        switch icon {
+        case "new": name = nil
+        case "illustration": name = "AppIconIllustration"
+        case "legacy": name = "AppIconLegacy"
+        default:
+          result(false)
+          return
+        }
+        UIApplication.shared.setAlternateIconName(name) { error in
+          result(error == nil)
         }
       default:
         result(FlutterMethodNotImplemented)

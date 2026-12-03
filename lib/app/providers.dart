@@ -15,6 +15,7 @@ import '../core/core.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
+import 'app_icon.dart';
 import 'credential_downloads.dart';
 import 'debug_log.dart';
 import 'external_browser.dart';
@@ -758,4 +759,49 @@ class NasukaSpeechSuffixNotifier extends Notifier<String> {
 final nasukaSpeechSuffixProvider =
     NotifierProvider<NasukaSpeechSuffixNotifier, String>(
       NasukaSpeechSuffixNotifier.new,
+    );
+
+/// The platform switch behind the app icon setting (plan 173).
+final appIconSwitcherProvider = Provider<AppIconSwitcher>(
+  (ref) => MethodChannelAppIconSwitcher(),
+);
+
+/// The launcher icon selected in the settings screen
+/// (plan 173), persisted like the Nasuka suffix. The platform
+/// side keeps its own state (the enabled activity-alias on
+/// Android, the alternate icon on iOS) across restarts, so
+/// this provider only records the choice and drives changes;
+/// nothing re-applies it at startup.
+class AppIconChoiceNotifier extends Notifier<AppIconChoice> {
+  static const storageKey = 'app_icon_choice';
+  bool _dirty = false;
+
+  @override
+  AppIconChoice build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(storageKey);
+      // A set() that landed before this restore must not be
+      // overwritten by the value it replaced.
+      if (!ref.mounted || _dirty) return;
+      state = AppIconChoice.fromId(raw);
+    });
+    return AppIconChoice.newIcon;
+  }
+
+  /// Persists [choice] and applies it through the platform
+  /// switch; returns whether the platform took it (false on
+  /// the desktop platforms, which have no switch to take it).
+  Future<bool> set(AppIconChoice choice) async {
+    _dirty = true;
+    state = choice;
+    await ref.read(keyValueStoreProvider).write(storageKey, choice.id);
+    return ref.read(appIconSwitcherProvider).apply(choice);
+  }
+}
+
+final appIconChoiceProvider =
+    NotifierProvider<AppIconChoiceNotifier, AppIconChoice>(
+      AppIconChoiceNotifier.new,
     );
