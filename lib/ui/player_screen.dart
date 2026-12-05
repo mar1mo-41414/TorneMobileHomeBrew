@@ -216,6 +216,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../app/desktop_mini_player.dart';
 import '../app/mpv_compat.dart';
 import '../app/variant.dart';
 import '../app/playback_event_log.dart';
@@ -224,8 +225,10 @@ import '../core/core.dart';
 import 'epg_screen.dart' show showEpgEventDetail;
 import 'jikkyo_momentum_graph.dart';
 import 'jikkyo_overlay.dart';
+import 'mini_player_presentation.dart';
 import 'jikkyo_policy.dart';
 import 'player_cache_policy.dart';
+import 'player_click_osd.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
 import 'player_hwdec_policy.dart';
@@ -239,6 +242,7 @@ import 'player_speed_policy.dart';
 import 'player_teardown_policy.dart';
 import 'player_track_policy.dart';
 import 'player_tv_controls.dart';
+import 'player_volume.dart';
 import 'player_zap_policy.dart';
 
 /// A channel the viewer can move to from inside the
@@ -584,6 +588,44 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// bar.
   List<Duration> _chapters = const [];
 
+  // -- Player volume and Windows mini player (plan 185
+  // supplement, adopted from tak's KAI derivative) --
+  //
+  // The volume and mute choices persist across viewings; the
+  // notifiers are captured in initState so dispose can save
+  // without reading a provider while deactivating (plan 104).
+  // [_volumeApplier] coalesces drag updates to one mpv request
+  // in flight plus the newest pending value.
+  late final DesktopMiniPlayer _miniPlayer;
+  late final VolumeApplier _volumeApplier;
+  late final PlayerVolumeNotifier _volumeNotifier;
+  late final PlayerMutedNotifier _mutedNotifier;
+  double _lastVolume = 100.0;
+  bool _lastMuted = false;
+  double? _lastAppliedVolume;
+  Timer? _volumeSaveTimer;
+
+  /// Windows mini-player state: the same session and player
+  /// keep running while the top-level window shrinks. The
+  /// reference picture size is captured before the resize so
+  /// the Jikkyo text can shrink with the picture.
+  bool _miniActive = false;
+  bool _miniChanging = false;
+  bool _miniPinned = true;
+  MiniPlayerReference? _miniReference;
+  Timer? _miniSaveTimer;
+  Size? _videoViewportSize;
+
+  bool get _miniAvailable => Platform.isWindows && !_tvVariant;
+
+  double get _mediaAspect {
+    final width = _player.state.width;
+    final height = _player.state.height;
+    return width != null && height != null && width > 0 && height > 0
+        ? width / height
+        : 16.0 / 9.0;
+  }
+
   /// The latest duration the player reported, kept for
   /// the Jikkyo momentum graph's position fraction
   /// (plan 176). Zero until the demuxer names one.
@@ -906,6 +948,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
           );
     _wakelockSession = ref.read(playbackWakelockProvider).openSession();
+    _miniPlayer = DesktopMiniPlayer(ref.read(keyValueStoreProvider));
+    _volumeNotifier = ref.read(playerVolumeProvider.notifier);
+    _mutedNotifier = ref.read(playerMutedProvider.notifier);
+    _lastVolume = ref.read(playerVolumeProvider);
+    _lastMuted = ref.read(playerMutedProvider);
+    _volumeApplier = VolumeApplier((value) async {
+      _lastAppliedVolume = value;
+      await _player.setVolume(value);
+    });
+    _applyEffectiveVolume();
+    _subscriptions.add(_player.stream.volume.listen(_onPlayerVolume));
     _watchdog = Timer(startTimeout, _onStartTimeout);
     _subscriptions.add(
       _player.stream.playing.listen((playing) {
@@ -1124,6 +1177,136 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
     _open();
     _loadChapters();
+  }
+
+  /// Applies the effective output volume (zero while muted)
+  /// through the coalescing applier.
+  void _applyEffectiveVolume() {
+    unawaited(_volumeApplier.set(_lastMuted ? 0.0 : _lastVolume));
+  }
+
+  /// A volume change that did not come from this screen's own
+  /// controls — the stock desktop volume button or its
+  /// keyboard shortcuts — is adopted into the persisted state
+  /// so the next viewing starts where this one left off.
+  void _onPlayerVolume(double value) {
+    if (!value.isFinite) return;
+    final applied = _lastAppliedVolume;
+    if (applied != null && (value - applied).abs() < 0.5) return;
+    if (_lastMuted && value < 0.5) return;
+    _lastVolume = clampPlayerVolume(value);
+    _volumeNotifier.setVolume(_lastVolume);
+    if (_lastMuted) {
+      _lastMuted = false;
+      _mutedNotifier.setMuted(false);
+    }
+    _scheduleVolumeSave();
+  }
+
+  void _setPlayerVolume(double value) {
+    _lastVolume = clampPlayerVolume(value);
+    _volumeNotifier.setVolume(_lastVolume);
+    if (_lastMuted && _lastVolume > 0) {
+      _lastMuted = false;
+      _mutedNotifier.setMuted(false);
+    }
+    _applyEffectiveVolume();
+    _scheduleVolumeSave();
+  }
+
+  void _togglePlayerMute() {
+    _lastMuted = !_lastMuted;
+    _mutedNotifier.setMuted(_lastMuted);
+    _applyEffectiveVolume();
+    _savePlayerVolume();
+  }
+
+  void _scheduleVolumeSave() {
+    _volumeSaveTimer?.cancel();
+    _volumeSaveTimer = Timer(
+      const Duration(milliseconds: 800),
+      _savePlayerVolume,
+    );
+  }
+
+  void _savePlayerVolume() {
+    _volumeSaveTimer?.cancel();
+    _volumeSaveTimer = null;
+    unawaited(_volumeNotifier.save());
+    unawaited(_mutedNotifier.save());
+  }
+
+  /// Enters the Windows mini player: the window shrinks to the
+  /// remembered rectangle while this screen, its session and
+  /// its player stay exactly as they are.
+  Future<void> _enterMiniPlayer() async {
+    if (!_miniAvailable || _miniActive || _miniChanging) return;
+    _miniChanging = true;
+    final viewport = _videoViewportSize ?? MediaQuery.sizeOf(context);
+    final reference = MiniPlayerReference(
+      normalPictureHeight: miniPlayerVideoRect(viewport, _mediaAspect).height,
+      normalOverlayHeight: viewport.height,
+    );
+    final entered = await _miniPlayer.enter();
+    if (!mounted) {
+      if (entered) unawaited(_miniPlayer.exit());
+      return;
+    }
+    if (entered) {
+      final pinned = await _miniPlayer.isPinned();
+      if (!mounted) {
+        unawaited(_miniPlayer.exit());
+        return;
+      }
+      _miniSaveTimer?.cancel();
+      _miniSaveTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_miniPlayer.save()),
+      );
+      setState(() {
+        _miniActive = true;
+        _miniPinned = pinned;
+        _miniReference = reference;
+        _miniChanging = false;
+      });
+      _diag(DiagCategory.playback, 'player: mini player entered');
+    } else {
+      setState(() => _miniChanging = false);
+      _diag(DiagCategory.playback, 'player: mini player entry failed');
+    }
+  }
+
+  Future<void> _exitMiniPlayer() async {
+    if (!_miniActive || _miniChanging) return;
+    _miniChanging = true;
+    _miniSaveTimer?.cancel();
+    _miniSaveTimer = null;
+    final exited = await _miniPlayer.exit();
+    if (!mounted) return;
+    if (exited) {
+      setState(() {
+        _miniActive = false;
+        _miniReference = null;
+        _miniChanging = false;
+      });
+      _diag(DiagCategory.playback, 'player: mini player exited');
+    } else {
+      _miniSaveTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_miniPlayer.save()),
+      );
+      setState(() => _miniChanging = false);
+      _diag(DiagCategory.playback, 'player: mini player exit failed');
+    }
+  }
+
+  Future<void> _toggleMiniPinned() async {
+    if (!_miniActive || _miniChanging) return;
+    final target = !_miniPinned;
+    if (await _miniPlayer.setPinned(target) && mounted) {
+      setState(() => _miniPinned = target);
+      unawaited(_miniPlayer.save());
+    }
   }
 
   void _onStartTimeout() {
@@ -2455,6 +2638,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         );
       }
       await _player.open(Media(_session.mediaUri.toString(), start: start));
+      _applyEffectiveVolume();
       _diag(DiagCategory.playback, 'player: open completed');
       _ring('open', {'live': widget.live, 'startSec': start?.inSeconds ?? 0});
       await _logDecodeStatus();
@@ -2633,6 +2817,49 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     const MaterialDesktopFullscreenButton(),
   ];
 
+  /// The controls for the standard variant: nothing in the
+  /// mini player (its compact bar overlays the picture), the
+  /// click-to-toggle menu on Windows when that mode is on,
+  /// and the stock adaptive controls otherwise.
+  Widget _playerControls(VideoState state, {required bool clickOsd}) {
+    if (_miniActive) return const SizedBox.shrink();
+    if (clickOsd) {
+      return PlayerClickOsd(
+        playingStream: _player.stream.playing,
+        positionStream: _player.stream.position,
+        durationStream: _player.stream.duration,
+        initialPlaying: _player.state.playing,
+        initialPosition: _player.state.position,
+        initialDuration: _player.state.duration,
+        onTogglePlay: () => _player.playOrPause(),
+        live: widget.live,
+        chapters: _chapters,
+        seekable: _seekable,
+        volume: _lastVolume,
+        muted: _lastMuted,
+        jikkyoAvailable: _jikkyoAvailable,
+        jikkyoOn: _jikkyoOn,
+        isFullscreen: state.isFullscreen(),
+        onSkip: (offset) => unawaited(_skipSeek(offset)),
+        onChapter: (forward) => unawaited(_seekToChapter(forward: forward)),
+        onSeek: (target) => unawaited(_seekToPosition(target)),
+        onPrevious: widget.live && _canZap ? () => _zapBy(-1) : null,
+        onNext: widget.live && _canZap ? () => _zapBy(1) : null,
+        onVolume: _setPlayerVolume,
+        onVolumeEnd: _savePlayerVolume,
+        onToggleMute: _togglePlayerMute,
+        onToggleJikkyo: _toggleJikkyo,
+        onMiniPlayer: _miniAvailable && !state.isFullscreen()
+            ? () => unawaited(_enterMiniPlayer())
+            : null,
+        onToggleFullscreen: () => state.toggleFullscreen(),
+      );
+    }
+    return _chapters.isEmpty
+        ? AdaptiveVideoControls(state)
+        : _controlsWithChapterTicks(state);
+  }
+
   /// The video controls with the chapter ticks overlaid
   /// on the seek bar (plan 112): the stock adaptive
   /// controls, plus the ticks layer aligned to their
@@ -2762,6 +2989,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   @override
   void dispose() {
     _miniGuideTimer?.cancel();
+    _miniSaveTimer?.cancel();
+    _volumeSaveTimer?.cancel();
+    _savePlayerVolume();
+    _volumeApplier.close();
+    if (_miniActive) {
+      // Leaving while mini restores the normal window; the
+      // exit saves the remembered rectangle first.
+      unawaited(_miniPlayer.exit());
+    }
     if (_canZap || _canMiniGuide) {
       services.HardwareKeyboard.instance.removeHandler(_onZapKeyEvent);
     }
@@ -2889,129 +3125,171 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // padding: it reports the raw inset whether or not
     // an ancestor has consumed the padding form.
     final bottomViewPadding = MediaQuery.viewPaddingOf(context).bottom;
+    // The persisted volume restores asynchronously; when it
+    // lands (or another screen changes it), follow it.
+    ref.listen(playerVolumeProvider, (previous, next) {
+      if ((next - _lastVolume).abs() >= 0.5) {
+        _lastVolume = next;
+        _applyEffectiveVolume();
+      }
+    });
+    ref.listen(playerMutedProvider, (previous, next) {
+      if (next != _lastMuted) {
+        _lastMuted = next;
+        _applyEffectiveVolume();
+      }
+    });
+    final volume = ref.watch(playerVolumeProvider);
+    final muted = ref.watch(playerMutedProvider);
+    final clickOsd =
+        Platform.isWindows && !_tvVariant && ref.watch(playerClickOsdProvider);
+    final mediaSize = MediaQuery.sizeOf(context);
+    _videoViewportSize = _miniActive
+        ? mediaSize
+        : Size(
+            mediaSize.width,
+            mediaSize.height -
+                kToolbarHeight -
+                MediaQuery.paddingOf(context).top,
+          );
     return Scaffold(
-      appBar: AppBar(
-        title: _canZap
-            ? _buildZapTitle(context)
-            : widget.chase
-            ? Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _currentEpisode?.title ?? widget.title,
-                      overflow: TextOverflow.ellipsis,
+      appBar: _miniActive
+          ? null
+          : AppBar(
+              title: _canZap
+                  ? _buildZapTitle(context)
+                  : widget.chase
+                  ? Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _currentEpisode?.title ?? widget.title,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Chip(
+                          avatar: Icon(
+                            Icons.fiber_manual_record,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                          label: const Text('録画中'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    )
+                  : Text(_currentEpisode?.title ?? widget.title),
+              actions: [
+                if (_miniAvailable)
+                  IconButton(
+                    tooltip: 'ミニプレイヤー',
+                    icon: const Icon(Icons.picture_in_picture_alt_outlined),
+                    onPressed: () => unawaited(_enterMiniPlayer()),
+                  ),
+                if (_canMiniGuide)
+                  IconButton(
+                    tooltip: 'ミニ番組表',
+                    icon: const Icon(Icons.view_list),
+                    onPressed: () => unawaited(_toggleMiniGuide()),
+                  ),
+                // The live lag and the catch-up state (plan 175):
+                // shown once the viewer is behind the live edge
+                // past the engage line, or while a catch-up is
+                // running. The tap turns the automatic catch-up
+                // off or back on.
+                if (widget.live &&
+                    _liveLagSeconds != null &&
+                    (_liveLagSeconds! >= liveCatchUpEngageSeconds ||
+                        _liveCatchUpRate > 1.0))
+                  TextButton.icon(
+                    onPressed: _toggleAutoCatchUp,
+                    icon: Icon(
+                      _autoCatchUp ? Icons.fast_forward : Icons.schedule,
+                    ),
+                    label: Text(
+                      _liveCatchUpRate > 1.0
+                          ? '${liveLagLabel(_liveLagSeconds!)} '
+                                '${playbackSpeedLabel(_liveCatchUpRate)}'
+                          : liveLagLabel(_liveLagSeconds!),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Chip(
-                    avatar: Icon(
-                      Icons.fiber_manual_record,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                    label: const Text('録画中'),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ],
-              )
-            : Text(_currentEpisode?.title ?? widget.title),
-        actions: [
-          if (_canMiniGuide)
-            IconButton(
-              tooltip: 'ミニ番組表',
-              icon: const Icon(Icons.view_list),
-              onPressed: () => unawaited(_toggleMiniGuide()),
-            ),
-          // The live lag and the catch-up state (plan 175):
-          // shown once the viewer is behind the live edge
-          // past the engage line, or while a catch-up is
-          // running. The tap turns the automatic catch-up
-          // off or back on.
-          if (widget.live &&
-              _liveLagSeconds != null &&
-              (_liveLagSeconds! >= liveCatchUpEngageSeconds ||
-                  _liveCatchUpRate > 1.0))
-            TextButton.icon(
-              onPressed: _toggleAutoCatchUp,
-              icon: Icon(_autoCatchUp ? Icons.fast_forward : Icons.schedule),
-              label: Text(
-                _liveCatchUpRate > 1.0
-                    ? '${liveLagLabel(_liveLagSeconds!)} '
-                          '${playbackSpeedLabel(_liveCatchUpRate)}'
-                    : liveLagLabel(_liveLagSeconds!),
-              ),
-            ),
-          if (canChangePlaybackSpeed(live: widget.live, chase: widget.chase))
-            PopupMenuButton<double>(
-              tooltip: '再生速度',
-              initialValue: _playbackRate,
-              onSelected: _selectPlaybackRate,
-              itemBuilder: (context) => [
-                for (final rate in playbackSpeeds)
-                  CheckedPopupMenuItem<double>(
-                    value: rate,
-                    checked: rate == _playbackRate,
-                    child: Text(playbackSpeedLabel(rate)),
-                  ),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.speed),
-                    if (_playbackRate != 1.0) ...[
-                      const SizedBox(width: 4),
-                      Text(playbackSpeedLabel(_playbackRate)),
+                if (canChangePlaybackSpeed(
+                  live: widget.live,
+                  chase: widget.chase,
+                ))
+                  PopupMenuButton<double>(
+                    tooltip: '再生速度',
+                    initialValue: _playbackRate,
+                    onSelected: _selectPlaybackRate,
+                    itemBuilder: (context) => [
+                      for (final rate in playbackSpeeds)
+                        CheckedPopupMenuItem<double>(
+                          value: rate,
+                          checked: rate == _playbackRate,
+                          child: Text(playbackSpeedLabel(rate)),
+                        ),
                     ],
-                  ],
-                ),
-              ),
-            ),
-          if (canSwitchAudio(_realAudioTracks.length))
-            PopupMenuButton<int>(
-              tooltip: '音声',
-              icon: const Icon(Icons.audiotrack),
-              initialValue: _selectedAudioIndex,
-              onSelected: _selectAudioTrack,
-              itemBuilder: (context) => [
-                for (var i = 0; i < _realAudioTracks.length; i++)
-                  CheckedPopupMenuItem<int>(
-                    value: i,
-                    checked: i == _selectedAudioIndex,
-                    child: Text(audioTrackLabel(i)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.speed),
+                          if (_playbackRate != 1.0) ...[
+                            const SizedBox(width: 4),
+                            Text(playbackSpeedLabel(_playbackRate)),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                if (canSwitchAudio(_realAudioTracks.length))
+                  PopupMenuButton<int>(
+                    tooltip: '音声',
+                    icon: const Icon(Icons.audiotrack),
+                    initialValue: _selectedAudioIndex,
+                    onSelected: _selectAudioTrack,
+                    itemBuilder: (context) => [
+                      for (var i = 0; i < _realAudioTracks.length; i++)
+                        CheckedPopupMenuItem<int>(
+                          value: i,
+                          checked: i == _selectedAudioIndex,
+                          child: Text(audioTrackLabel(i)),
+                        ),
+                    ],
+                  ),
+                if (canToggleSubtitles(_realSubtitleTracks.length))
+                  IconButton(
+                    tooltip: '字幕',
+                    icon: Icon(
+                      _subtitlesOn
+                          ? Icons.closed_caption
+                          : Icons.closed_caption_off,
+                    ),
+                    onPressed: _toggleSubtitles,
+                  ),
+                // The Jikkyo overlay's toggle and adjustment
+                // (plan 176): offered whenever the caller could
+                // describe the channel, whatever the switch's
+                // state — the toggle is how a viewing turns it
+                // on. The adjustment dialog rides on a running
+                // (or resolvable) session, so it shows only
+                // while the overlay is on.
+                if (_jikkyoAvailable)
+                  IconButton(
+                    tooltip: 'ニコニコ実況',
+                    icon: Icon(_jikkyoOn ? Icons.forum : Icons.forum_outlined),
+                    onPressed: _toggleJikkyo,
+                  ),
+                if (_jikkyoAvailable && _jikkyoOn)
+                  IconButton(
+                    tooltip: '実況調整',
+                    icon: const Icon(Icons.tune),
+                    onPressed: _openJikkyoQuickDialog,
                   ),
               ],
             ),
-          if (canToggleSubtitles(_realSubtitleTracks.length))
-            IconButton(
-              tooltip: '字幕',
-              icon: Icon(
-                _subtitlesOn ? Icons.closed_caption : Icons.closed_caption_off,
-              ),
-              onPressed: _toggleSubtitles,
-            ),
-          // The Jikkyo overlay's toggle and adjustment
-          // (plan 176): offered whenever the caller could
-          // describe the channel, whatever the switch's
-          // state — the toggle is how a viewing turns it
-          // on. The adjustment dialog rides on a running
-          // (or resolvable) session, so it shows only
-          // while the overlay is on.
-          if (_jikkyoAvailable)
-            IconButton(
-              tooltip: 'ニコニコ実況',
-              icon: Icon(_jikkyoOn ? Icons.forum : Icons.forum_outlined),
-              onPressed: _toggleJikkyo,
-            ),
-          if (_jikkyoAvailable && _jikkyoOn)
-            IconButton(
-              tooltip: '実況調整',
-              icon: const Icon(Icons.tune),
-              onPressed: _openJikkyoQuickDialog,
-            ),
-        ],
-      ),
       body: _error != null
           ? Center(
               child: SingleChildScrollView(
@@ -3070,9 +3348,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       // driven controls instead (plan 147).
                       controls: _tvVariant
                           ? _tvControls
-                          : _chapters.isEmpty
-                          ? AdaptiveVideoControls
-                          : _controlsWithChapterTicks,
+                          : (state) =>
+                                _playerControls(state, clickOsd: clickOsd),
                     ),
                   ),
                 ),
@@ -3088,9 +3365,77 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       isPlaying: _playingNow,
                       playbackRate: _playbackRate,
                       avoidBottomSubtitles: _subtitlesOn,
+                      referencePictureHeight: _miniActive
+                          ? _miniReference?.normalPictureHeight
+                          : null,
+                      pictureHeight: _miniActive
+                          ? miniPlayerVideoRect(
+                              _videoViewportSize ?? mediaSize,
+                              _mediaAspect,
+                            ).height
+                          : null,
                     ),
                   ),
-                if (_jikkyoOn && _jikkyoAvailable) _buildJikkyoStatusBar(),
+                if (_jikkyoOn && _jikkyoAvailable && !_miniActive)
+                  _buildJikkyoStatusBar(),
+                // The Android right-edge volume gesture: a
+                // translucent listener, so tap, double-tap
+                // seek and horizontal seek keep working.
+                if (Platform.isAndroid && !_tvVariant && !_miniActive)
+                  Positioned(
+                    top: 64,
+                    right: 0,
+                    bottom: 96,
+                    width: 88,
+                    child: AndroidVolumeGestureOverlay(
+                      volume: volume,
+                      muted: muted,
+                      onVolume: _setPlayerVolume,
+                      onVolumeEnd: _savePlayerVolume,
+                      onToggleMute: _togglePlayerMute,
+                    ),
+                  ),
+                // The mini player's compact controls.
+                if (_miniActive)
+                  Positioned.fill(
+                    child: StreamBuilder<bool>(
+                      stream: _player.stream.playing,
+                      initialData: _player.state.playing,
+                      builder: (context, snapshot) {
+                        return MiniPlayerControls(
+                          playing: snapshot.data ?? false,
+                          volume: volume,
+                          muted: muted,
+                          jikkyoAvailable: _jikkyoAvailable,
+                          jikkyoOn: _jikkyoOn,
+                          pinned: _miniPinned,
+                          live: widget.live,
+                          onTogglePlay: () => _player.playOrPause(),
+                          onVolume: _setPlayerVolume,
+                          onVolumeEnd: _savePlayerVolume,
+                          onToggleMute: _togglePlayerMute,
+                          onToggleJikkyo: _toggleJikkyo,
+                          onPrevious: widget.live
+                              ? (_canZap ? () => _zapBy(-1) : null)
+                              : (_chapters.isNotEmpty
+                                    ? () => unawaited(
+                                        _seekToChapter(forward: false),
+                                      )
+                                    : null),
+                          onNext: widget.live
+                              ? (_canZap ? () => _zapBy(1) : null)
+                              : (_chapters.isNotEmpty
+                                    ? () => unawaited(
+                                        _seekToChapter(forward: true),
+                                      )
+                                    : null),
+                          onTogglePinned: () => unawaited(_toggleMiniPinned()),
+                          onExit: () => unawaited(_exitMiniPlayer()),
+                          onDrag: () => unawaited(_miniPlayer.drag()),
+                        );
+                      },
+                    ),
+                  ),
                 if (_interrupted) _buildInterruptionBanner(),
                 // The mini guide strip overlays the
                 // picture's lower part while open

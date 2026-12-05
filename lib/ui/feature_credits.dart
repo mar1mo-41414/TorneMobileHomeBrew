@@ -181,6 +181,13 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、同期オフセットを設定として永続化する形に変え、'
         'Live の遅延補正には本家の再生バッファ設定を加算するようにしました。',
   ),
+  FeatureCredit(
+    name: 'プレイヤー操作性の改善',
+    source: 'tak の KAI 派生版から取り込み',
+    note:
+        'Windows のミニプレイヤー (最前面固定・自由リサイズ・実況文字の自動縮小)、'
+        'クリック式の操作表示、Android の音量ジェスチャーを取り込みました。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

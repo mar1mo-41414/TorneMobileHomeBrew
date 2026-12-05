@@ -385,6 +385,131 @@ final videoHwdecModeProvider =
       VideoHwdecModeNotifier.new,
     );
 
+/// Persisted player volume (0-100). Slider and gesture updates
+/// change the state immediately; the write is deferred to
+/// [PlayerVolumeNotifier.save] so a drag does not write the
+/// settings store on every pointer event.
+class PlayerVolumeNotifier extends Notifier<double> {
+  static const key = 'player_volume_v1';
+  bool _dirty = false;
+
+  @override
+  double build() {
+    _restore();
+    return 100.0;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      final value = raw == null ? null : double.tryParse(raw);
+      if (value != null && value.isFinite && !_dirty) {
+        state = value.clamp(0.0, 100.0).toDouble();
+      }
+    } catch (_) {
+      // A broken settings store keeps the default volume.
+    }
+  }
+
+  void setVolume(double value) {
+    if (!value.isFinite) return;
+    _dirty = true;
+    state = value.clamp(0.0, 100.0).toDouble();
+  }
+
+  Future<void> save() async {
+    try {
+      await ref.read(keyValueStoreProvider).write(key, state.toString());
+    } catch (_) {
+      // The next change retries the write.
+    }
+  }
+}
+
+final playerVolumeProvider = NotifierProvider<PlayerVolumeNotifier, double>(
+  PlayerVolumeNotifier.new,
+);
+
+/// Persisted player mute flag. The stored volume is kept intact
+/// while muted; only the effective output volume becomes zero.
+class PlayerMutedNotifier extends Notifier<bool> {
+  static const key = 'player_muted_v1';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _restore();
+    return false;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      if (raw != null && !_dirty) state = raw == 'true';
+    } catch (_) {
+      // A broken settings store keeps sound on.
+    }
+  }
+
+  void setMuted(bool value) {
+    _dirty = true;
+    state = value;
+  }
+
+  Future<void> save() async {
+    try {
+      await ref
+          .read(keyValueStoreProvider)
+          .write(key, state ? 'true' : 'false');
+    } catch (_) {
+      // The next change retries the write.
+    }
+  }
+}
+
+final playerMutedProvider = NotifierProvider<PlayerMutedNotifier, bool>(
+  PlayerMutedNotifier.new,
+);
+
+/// Windows only: show the player operation menu by clicking the
+/// picture instead of by moving the mouse over it. Default off,
+/// preserving the stock hover controls.
+class PlayerClickOsdNotifier extends Notifier<bool> {
+  static const key = 'player_click_osd_v1';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _restore();
+    return false;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      if (raw != null && !_dirty) state = raw == 'true';
+    } catch (_) {
+      // A broken settings store keeps the stock controls.
+    }
+  }
+
+  Future<void> setEnabled(bool value) async {
+    _dirty = true;
+    state = value;
+    try {
+      await ref
+          .read(keyValueStoreProvider)
+          .write(key, value ? 'true' : 'false');
+    } catch (_) {
+      // The in-memory choice still applies for this run.
+    }
+  }
+}
+
+final playerClickOsdProvider = NotifierProvider<PlayerClickOsdNotifier, bool>(
+  PlayerClickOsdNotifier.new,
+);
+
 /// The Niconico Jikkyo overlay's master switch (plan 176):
 /// whether viewings show the comment overlay. Default off —
 /// the feature is opt-in, and the player screen's own toggle
