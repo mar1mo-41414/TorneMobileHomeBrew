@@ -17,6 +17,7 @@ import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
+import 'background_session_notifier.dart';
 import 'app_icon.dart';
 import 'credential_downloads.dart';
 import 'debug_log.dart';
@@ -373,6 +374,46 @@ class PlaybackBufferNotifier extends Notifier<int> {
 final playbackBufferProvider = NotifierProvider<PlaybackBufferNotifier, int>(
   PlaybackBufferNotifier.new,
 );
+
+/// The background-pause auto-release delay (fork import,
+/// mod.15): how many minutes a viewing paused in the
+/// background may hold the unit's tuner / stream slot
+/// before the session releases it (0 = never). The choices
+/// and the countdown wording live in
+/// app/background_session_notifier.dart. Mobile only in
+/// effect — the player screen gates the flow to iOS /
+/// Android non-TV — and the settings screen shows the
+/// choice on the same terms.
+class BackgroundIdleReleaseMinutesNotifier extends Notifier<int> {
+  static const _key = 'background_idle_release_minutes';
+  bool _dirty = false;
+
+  @override
+  int build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      // A viewer decision in this session wins over a late
+      // restore, and a corrupt stored value reads as the
+      // default rather than disabling the release.
+      if (!_dirty) state = parseBackgroundIdleReleaseMinutes(value);
+    });
+    return backgroundIdleReleaseDefaultMinutes;
+  }
+
+  Future<void> set(int minutes) async {
+    final normalized = normalizeBackgroundIdleReleaseMinutes(minutes);
+    _dirty = true;
+    state = normalized;
+    await ref.read(keyValueStoreProvider).write(_key, '$normalized');
+  }
+}
+
+final backgroundIdleReleaseMinutesProvider =
+    NotifierProvider<BackgroundIdleReleaseMinutesNotifier, int>(
+      BackgroundIdleReleaseMinutesNotifier.new,
+    );
 
 /// The viewer's video decode mode (plan 139): how much of the
 /// video decoding mpv may hand to the device's hardware

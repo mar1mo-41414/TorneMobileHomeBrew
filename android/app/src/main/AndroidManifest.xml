@@ -2,8 +2,11 @@
     <!-- The app talks to the nasne over the LAN (HTTP / SOAP / SSDP). -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <!-- Health monitoring notifications (fork mod.16 import).
-         Only requested when the viewer enables monitoring. -->
+    <!-- Health monitoring notifications (fork mod.16 import)
+         and the background-pause countdown notification
+         (fork import, mod.15). Runtime-requested on API 33+
+         only when the viewer enables the feature; a refusal
+         only silences the notifications. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Reschedules the health check after a reboot; the
          check itself is an inexact alarm, no exact-alarm

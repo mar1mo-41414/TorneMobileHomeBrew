@@ -10,6 +10,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/background_session_notifier.dart';
 import '../app/debug_log.dart';
 import '../app/health_monitor.dart';
 import '../app/log_export.dart';
@@ -309,6 +310,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // this round (plan 126); the desktop builds do not
           // show it.
           if (!isDesktopStorePlatform) const PlaybackBufferSetting(),
+          // The background-pause auto-release (fork import,
+          // mod.15) is a mobile flow; desktop and TV do not
+          // pause playback into the background this way.
+          if ((Platform.isIOS || Platform.isAndroid) && !isTvVariant(context))
+            const BackgroundIdleReleaseSetting(),
           // The video decode mode is Android only this round
           // (plan 139): the failure it answers is Android
           // hardware's, and the desktop builds are out of
@@ -812,6 +818,54 @@ class PlaybackBufferSetting extends ConsumerWidget {
             'TV 視聴では、この量が一時停止でためられる長さ'
             '(タイムシフト) の上限にもなります。'
             '次の再生から反映されます。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The background-pause auto-release choice (fork import,
+/// mod.15): how long a viewing paused in the background
+/// holds the unit before releasing it, with the countdown
+/// notification counting the minutes down. Segmented like
+/// the buffer choice above; shown on mobile only.
+class BackgroundIdleReleaseSetting extends ConsumerWidget {
+  const BackgroundIdleReleaseSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'バックグラウンド一時停止の自動解放',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<int>(
+            segments: [
+              for (final minutes in backgroundIdleReleaseMinuteChoices)
+                ButtonSegment(
+                  value: minutes,
+                  label: Text(formatBackgroundIdleReleaseLabel(minutes)),
+                ),
+            ],
+            selected: {ref.watch(backgroundIdleReleaseMinutesProvider)},
+            onSelectionChanged: (selection) => ref
+                .read(backgroundIdleReleaseMinutesProvider.notifier)
+                .set(selection.first),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '再生中にアプリをバックグラウンドへ移すと一時停止し、'
+            'この時間が過ぎると nasne との接続を自動で解放します。'
+            '残り時間は通知で1分ごとに案内します'
+            '(通知が使えない環境では案内なしで解放します)。'
+            '戻ってきたら「再開」で続きから再生できます。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],

@@ -231,6 +231,17 @@ const List<FeatureCredit> featureCredits = [
         '操作メニュー表示を取り込みました。チャンネル切替表示のロゴの'
         '余白除去は mod.15 の知見です。',
   ),
+  FeatureCredit(
+    name: 'バックグラウンド一時停止の自動解放とカウントダウン通知',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.15 から取り込み',
+    note:
+        '再生中にアプリをバックグラウンドへ移すと一時停止し、'
+        '設定した時間が過ぎると nasne との接続 (チューナー/ストリームと '
+        'AKE セッション) を自動で解放します。録画再生でも解放でき、'
+        '残り時間は通知で1分ごとに案内します。'
+        'PiP 本体は取り込まず、汎用のセッション解放と通知として'
+        '本家のプロキシ/再生セッションに合わせて作り直しました。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
