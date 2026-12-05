@@ -20,6 +20,7 @@ import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
+import '../app/weekly_schedule.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -121,6 +122,8 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   // shared fields
   late int _quality;
   late bool _priority;
+  bool _weekly = false;
+  int _weeklyCount = defaultWeeklyScheduleCount;
   String _destinationId = recordDestinationInternal;
   // edit fields
   final _condition = TextEditingController();
@@ -358,10 +361,46 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
           value: _priority,
           onChanged: (v) => setState(() => _priority = v),
         ),
+        if (widget.mode == ScheduleFormMode.create) ...[
+          SwitchListTile(
+            title: const Text('毎週予約'),
+            subtitle: Text(
+              _weekly
+                  ? '同じ曜日・時刻に $_weeklyCount 回分をまとめて予約します'
+                  : '同じ曜日・時刻の予約をまとめて作成します',
+            ),
+            value: _weekly,
+            onChanged: (v) => setState(() => _weekly = v),
+          ),
+          if (_weekly) ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<int>(
+              initialValue: _weeklyCount,
+              decoration: const InputDecoration(labelText: '毎週予約の回数'),
+              items: [
+                for (final count in weeklyScheduleCountOptions)
+                  DropdownMenuItem(value: count, child: Text('$count 回')),
+              ],
+              onChanged: (v) =>
+                  setState(() => _weeklyCount = v ?? _weeklyCount),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '指定した回数分の予約を作成します。すでに同じ予約がある回は省略し、'
+              '途中で失敗した場合は作成できた回数を表示します。',
+            ),
+          ],
+        ],
         const SizedBox(height: 24),
         FilledButton(
           onPressed: _saving ? null : _saveCreate,
-          child: Text(_saving ? '送信中…' : '予約を作成'),
+          child: Text(
+            _saving
+                ? '送信中…'
+                : widget.mode == ScheduleFormMode.create && _weekly
+                ? '毎週予約を作成'
+                : '予約を作成',
+          ),
         ),
       ],
     );
@@ -431,15 +470,34 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     return externalDestinationAvailable([for (final d in details) d.entry]);
   }
 
+  List<Channel> _channelsForBand(int band) {
+    final value = switch (band) {
+      bsBroadcastingType => ref.read(bsChannelsProvider(widget.reg)).value,
+      csBroadcastingType => ref.read(csChannelsProvider(widget.reg)).value,
+      _ => ref.read(channelsProvider(widget.reg)).value,
+    };
+    return value ?? const <Channel>[];
+  }
+
+  List<Channel> _knownChannels() {
+    final byKey = <String, Channel>{};
+    for (final band in const [
+      terrestrialBroadcastingType,
+      bsBroadcastingType,
+      csBroadcastingType,
+    ]) {
+      for (final channel in _channelsForBand(band)) {
+        byKey[scheduleChannelKey(channel)] = channel;
+      }
+    }
+    return byKey.values.toList();
+  }
+
   Future<void> _saveCreate() async {
     FocusScope.of(context).unfocus();
-    final channels =
-        (_selectedBand == bsBroadcastingType
-                ? ref.read(bsChannelsProvider(widget.reg))
-                : ref.read(channelsProvider(widget.reg)))
-            .value;
+    final channels = _channelsForBand(_selectedBand);
     final choices = <Channel>[
-      for (final c in channels ?? const <Channel>[])
+      for (final c in channels)
         if (c.broadcastingType == _selectedBand && c.serviceType == 1) c,
     ];
     final selectedKey = initialScheduleChannelKey(
@@ -463,6 +521,28 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     final start = instantFromJstWall(
       DateTime(_date.year, _date.month, _date.day, _time.hour, _time.minute),
     );
+    final weekly = widget.mode == ScheduleFormMode.create && _weekly;
+    if (weekly && !start.isAfter(DateTime.now())) {
+      showSnack(
+        context,
+        '毎週予約の初回は未来の日時を指定してください。'
+        '放送中の番組は来週の日付に変更してください',
+      );
+      return;
+    }
+    final prefill = widget.prefill;
+    final samePrefillChannel =
+        prefill != null &&
+        scheduleChannelKey(prefill.channel) == scheduleChannelKey(channel);
+    // A weekly series is time-based after the first occurrence. If
+    // the user changed the selected programme's start or duration,
+    // even the first occurrence must not keep that programme's event
+    // id. The one-off flow keeps its existing association rule.
+    final keepEventId =
+        samePrefillChannel &&
+        (!weekly ||
+            (prefill.start == start &&
+                prefill.durationSeconds == minutes * 60));
     final candidate = NewRecordSchedule(
       start: start,
       durationSeconds: minutes * 60,
@@ -473,12 +553,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
       ),
       networkId: channel.networkId,
       // Never associate an EPG event with a different selected channel.
-      eventId:
-          widget.prefill != null &&
-              scheduleChannelKey(widget.prefill!.channel) ==
-                  scheduleChannelKey(channel)
-          ? widget.prefill!.eventId
-          : 0,
+      eventId: keepEventId ? prefill.eventId : 0,
       desiredQualityMode: _quality,
       priorityFlag: _priority ? 1 : 0,
       // The landing drive follows this value (plan 89.12), so
@@ -494,6 +569,10 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     setState(() => _saving = true);
     final services = ref.read(deviceServicesProvider(widget.reg));
     try {
+      if (weekly) {
+        await _saveWeekly(services.schedules, candidate);
+        return;
+      }
       var conflicts = await services.schedules.checkConflicts(candidate);
       final original = widget.original;
       if (widget.mode == ScheduleFormMode.timeChange && original != null) {
@@ -506,15 +585,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
       }
       if (conflicts.isNotEmpty) {
         if (!mounted) return;
-        final otherChannels = _selectedBand == bsBroadcastingType
-            ? (ref.read(channelsProvider(widget.reg)).value ??
-                  const <Channel>[])
-            : (ref.read(bsChannelsProvider(widget.reg)).value ??
-                  const <Channel>[]);
-        final proceed = await _showConflictWarning(conflicts, [
-          ...choices,
-          ...otherChannels,
-        ]);
+        final proceed = await _showConflictWarning(conflicts, _knownChannels());
         if (proceed != true) {
           setState(() => _saving = false);
           return;
@@ -534,6 +605,133 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     if (!mounted) return;
     Navigator.of(context).pop();
     showSnack(context, '予約を作成しました');
+  }
+
+  Future<void> _saveWeekly(
+    ScheduleService service,
+    NewRecordSchedule candidate,
+  ) async {
+    final plan = await planWeeklySchedules(
+      service,
+      weeklyScheduleCandidates(candidate, _weeklyCount),
+    );
+    if (!mounted) return;
+    if (plan.exceedsCap) {
+      setState(() => _saving = false);
+      await _showWeeklyMessage(
+        title: '予約上限を超えます',
+        message:
+            '予約は最大 $maxRecordSchedules 件までです。現在 ${plan.existingCount} 件、'
+            '追加予定は ${plan.toCreate.length} 件'
+            '${plan.duplicates.isEmpty ? '' : '（すでに同じ予約がある ${plan.duplicates.length} 回分を除く）'}'
+            'のため、作成しませんでした。回数を減らすか、既存の予約を削除してください。',
+      );
+      return;
+    }
+    if (plan.conflicts.isNotEmpty) {
+      final proceed = await _showWeeklyConflictWarning(
+        plan.conflicts,
+        _knownChannels(),
+      );
+      if (!mounted) return;
+      if (proceed != true) {
+        setState(() => _saving = false);
+        return;
+      }
+    }
+
+    final result = await createWeeklySchedules(service, plan);
+    ref.invalidate(schedulesProvider(widget.reg));
+    if (!mounted) return;
+    if (!result.isComplete) {
+      setState(() => _saving = false);
+      final failed = result.failedCandidate!;
+      await _showWeeklyMessage(
+        title: '毎週予約を一部作成できませんでした',
+        message:
+            '新規作成 ${result.created.length} 件、'
+            'すでに同じ予約があるため省略 ${result.skippedDuplicates.length} 件です。\n'
+            '${formatDateTimeWithWeekdayJst(failed.start)} の回で失敗しました'
+            '（${userMessageForError(result.error!)}）。'
+            '残り ${result.notAttempted.length} 件は作成していません。\n'
+            '同じ設定でもう一度作成すると、作成済みの回は省略して続きを作成します。',
+      );
+      return;
+    }
+
+    Navigator.of(context).pop();
+    showSnack(
+      context,
+      result.created.isEmpty
+          ? '同じ予約がすでにあるため、新規作成はありませんでした'
+          : '毎週予約を作成しました（新規 ${result.created.length} 件'
+                '${result.skippedDuplicates.isEmpty ? '' : '、既存のため省略 ${result.skippedDuplicates.length} 件'}）',
+    );
+  }
+
+  Future<void> _showWeeklyMessage({
+    required String title,
+    required String message,
+  }) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          FilledButton(
+            autofocus: isTvVariant(context),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool?> _showWeeklyConflictWarning(
+    List<WeeklyScheduleConflict> conflicts,
+    List<Channel> channels,
+  ) {
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('競合する予約があります'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('次の回で既存予約と時間が重なります:'),
+              for (final group in conflicts) ...[
+                const SizedBox(height: 12),
+                Text(
+                  formatDateTimeWithWeekdayJst(group.candidate.start),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                for (final c in group.conflicts)
+                  Text(
+                    '・${formatDateTimeJst(c.start)} '
+                    '${channelDisplayName(channels, c.channel)} '
+                    '(${formatDurationSeconds(c.durationSeconds)})',
+                  ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            autofocus: isTvVariant(context),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('このまま作成'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<bool?> _showConflictWarning(

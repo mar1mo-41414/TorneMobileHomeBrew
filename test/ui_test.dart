@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/providers.dart';
+import 'package:tmhb/app/variant.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/main.dart';
 import 'package:tmhb/ui/titles_screen.dart';
@@ -37,14 +38,26 @@ const testChannel = Channel(
   serviceName: 'テスト放送',
 );
 
+const csTestChannel = Channel(
+  broadcastingType: 4,
+  networkId: 7,
+  transportStreamId: 1,
+  serviceId: 290,
+  serviceType: 1,
+  channelNumber: 290,
+  serviceName: 'CSテスト放送',
+);
+
 RecordSchedule sampleSchedule({
   String id = '101',
   int priorityFlag = 0,
   int durationSeconds = 1800,
+  DateTime? start,
+  String title = '既存の予約番組',
 }) {
   return RecordSchedule(
     id: id,
-    start: DateTime.parse('2026-11-20T04:00:00+09:00'),
+    start: start ?? DateTime.parse('2026-11-20T04:00:00+09:00'),
     durationSeconds: durationSeconds,
     conditionId: '1',
     channel: const ScheduleChannel(
@@ -57,7 +70,7 @@ RecordSchedule sampleSchedule({
     reservationCreatorId: '2000',
     priorityFlag: priorityFlag,
     recordDestinationId: 'HDD',
-    title: '既存の予約番組',
+    title: title,
   );
 }
 
@@ -122,9 +135,8 @@ class FakeDeviceInfo implements DeviceInfoService {
       const BcasInfo(cardId: '0000123456789999', status: 'OK');
 
   @override
-  Future<List<Channel>> listChannels(int broadcastingType) async => const [
-    testChannel,
-  ];
+  Future<List<Channel>> listChannels(int broadcastingType) async =>
+      broadcastingType == 4 ? const [csTestChannel] : const [testChannel];
 
   @override
   Future<LiveStatus> getLiveStatus() async =>
@@ -596,7 +608,7 @@ class Fixture {
   final bool titlesProgressive;
   final FakeTitles titlesService;
 
-  Widget app() {
+  Widget app({AppVariant variant = AppVariant.standard}) {
     final bundle = DeviceServices(
       deviceInfo: deviceInfo,
       settings: FakeSettings(),
@@ -608,6 +620,7 @@ class Fixture {
     );
     return ProviderScope(
       overrides: [
+        appVariantProvider.overrideWithValue(variant),
         registrationStoreProvider.overrideWithValue(store),
         keyValueStoreProvider.overrideWithValue(keyValues),
         deviceServicesProvider.overrideWith((ref, reg) => bundle),
@@ -747,6 +760,150 @@ void main() {
     expect(fixture.schedules.lastCreated, isNotNull);
     // Back on the list, both reservations are shown.
     expect(find.byType(ListTile), findsNWidgets(2));
+  });
+
+  testWidgets('weekly create flow adds thirteen weekly reservations', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+    expect(find.text('毎週予約の回数'), findsOneWidget);
+    expect(find.text('13 回'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('毎週予約を作成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約を作成'));
+    await pumpFrames(tester);
+
+    expect(fixture.schedules.items, hasLength(14));
+    final created = fixture.schedules.items
+        .where((s) => int.parse(s.id) >= 200)
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    expect(created, hasLength(13));
+    for (var i = 1; i < created.length; i++) {
+      expect(
+        created[i].start.difference(created[i - 1].start),
+        const Duration(days: 7),
+      );
+    }
+    expect(find.textContaining('毎週 1/13'), findsOneWidget);
+  });
+
+  testWidgets('weekly create flow works for a CS channel', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CS'));
+    await tester.pumpAndSettle();
+    expect(find.text('CSテスト放送'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('毎週予約を作成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約を作成'));
+    await pumpFrames(tester);
+
+    final created = fixture.schedules.items
+        .where((s) => int.parse(s.id) >= 200)
+        .toList();
+    expect(created, hasLength(13));
+    expect(
+      created.every(
+        (s) =>
+            s.channel.broadcastingType == 4 && s.channel.serviceId == 290,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('weekly reservations are labelled and can be deleted together', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final first = DateTime.parse('2026-12-07T21:00:00+09:00');
+    final fixture = Fixture(
+      schedules: FakeSchedules([
+        sampleSchedule(id: '101', start: first, title: '毎週ドラマ'),
+        sampleSchedule(
+          id: '102',
+          start: first.add(const Duration(days: 7)),
+          title: '毎週ドラマ',
+        ),
+        sampleSchedule(
+          id: '103',
+          start: first.add(const Duration(days: 14)),
+          title: '毎週ドラマ',
+        ),
+      ]),
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('毎週 1/3'), findsOneWidget);
+    expect(find.textContaining('毎週 2/3'), findsOneWidget);
+    expect(find.textContaining('毎週 3/3'), findsOneWidget);
+
+    await tester.tap(find.textContaining('毎週ドラマ').first);
+    await tester.pumpAndSettle();
+    expect(find.text('毎週（表示中 3 回中 1 回目）'), findsOneWidget);
+    expect(find.text('この回を削除'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('毎週予約をすべて削除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約をすべて削除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('毎週予約 3 件をすべて削除しますか'), findsOneWidget);
+    await tester.tap(
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('削除')),
+    );
+    await pumpFrames(tester);
+
+    expect(fixture.schedules.items, isEmpty);
+    expect(find.text('予約はありません'), findsOneWidget);
+  });
+
+  testWidgets('weekly controls render on the TV variant', (tester) async {
+    usePhoneSize(tester);
+    await tester.pumpWidget(Fixture().app(variant: AppVariant.tv));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('毎週予約の回数'), findsOneWidget);
+    await tester.ensureVisible(find.text('毎週予約を作成'));
+    await tester.pumpAndSettle();
+    expect(find.text('毎週予約を作成'), findsOneWidget);
   });
 
   testWidgets('conflict warning can be accepted', (tester) async {
