@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -173,6 +174,57 @@ class MainActivity : FlutterActivity() {
                     "isTailscaleInstalled" -> result.success(isTailscaleInstalled())
                     "tryConnectTailscale" -> result.success(tryConnectTailscale())
                     "launchTailscale" -> result.success(launchTailscale())
+                    else -> result.notImplemented()
+                }
+            }
+        // Diagnostics / health channel (fork mod.16 import):
+        // antenna beep, health notifications, and the
+        // background periodic check schedule.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DIAGNOSTICS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "beepStart" -> result.success(
+                        DiagnosticsHealth.beepStart(
+                            call.argument<Double>("frequencyHz") ?: 0.0
+                        )
+                    )
+                    "beepStop" -> {
+                        DiagnosticsHealth.beepStop()
+                        result.success(null)
+                    }
+                    "hasNotificationPermission" ->
+                        result.success(hasNotificationPermission())
+                    "requestNotificationPermission" -> {
+                        requestNotificationPermission()
+                        result.success(hasNotificationPermission())
+                    }
+                    "openNotificationSettings" ->
+                        result.success(openNotificationSettings())
+                    "showHealthNotification" -> {
+                        DiagnosticsHealth.showNotification(
+                            this,
+                            title = call.argument<String>("title") ?: "",
+                            body = call.argument<String>("body") ?: "",
+                            abnormal = call.argument<Boolean>("abnormal") ?: false,
+                            sound = call.argument<String>("sound") ?: "standard",
+                        )
+                        result.success(true)
+                    }
+                    "syncBackgroundHealth" -> {
+                        DiagnosticsHealth.syncConfig(
+                            this,
+                            enabled = call.argument<Boolean>("enabled") ?: false,
+                            intervalMinutes =
+                                call.argument<Int>("intervalMinutes") ?: 15,
+                            sound = call.argument<String>("sound") ?: "standard",
+                            host = call.argument<String>("host") ?: "",
+                            friendlyName =
+                                call.argument<String>("friendlyName") ?: "",
+                        )
+                        result.success(null)
+                    }
+                    "backgroundHealthState" ->
+                        result.success(DiagnosticsHealth.state(this))
                     else -> result.notImplemented()
                 }
             }
@@ -631,6 +683,47 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS,
+            )
+        }
+    }
+
+    private fun openNotificationSettings(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.parse("package:$packageName"))
+            }
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    override fun onDestroy() {
+        // The beep never outlives the activity.
+        DiagnosticsHealth.beepStop()
+        super.onDestroy()
+    }
+
     companion object {
         private const val MULTICAST_LOCK_CHANNEL = "com.markun.tmhb/multicast_lock"
         private const val WAKELOCK_CHANNEL = "com.markun.tmhb/wakelock"
@@ -641,6 +734,8 @@ class MainActivity : FlutterActivity() {
         private const val EXTERNAL_BROWSER_CHANNEL = "com.markun.tmhb/external_browser"
         private const val APP_ICON_CHANNEL = "com.markun.tmhb/app_icon"
         private const val TAILSCALE_CHANNEL = "com.markun.tmhb/tailscale"
+        private const val DIAGNOSTICS_CHANNEL = "com.markun.tmhb/diagnostics"
+        private const val REQUEST_POST_NOTIFICATIONS = 7413
         private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         private const val REQUEST_READ_EXTERNAL_STORAGE = 7411
         private const val REQUEST_WRITE_EXTERNAL_STORAGE = 7412
