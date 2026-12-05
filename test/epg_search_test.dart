@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/bs_epg_providers.dart';
+import 'package:tmhb/app/cs_epg_providers.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
@@ -22,15 +23,16 @@ const _reg = RegisteredNasne(
   macAddr: '00:11:22:33:44:55',
 );
 
-Channel _channel(int serviceId, String name) => Channel(
-  broadcastingType: 2,
-  networkId: 1,
-  transportStreamId: 1,
-  serviceId: serviceId,
-  serviceType: 1,
-  channelNumber: serviceId,
-  serviceName: name,
-);
+Channel _channel(int serviceId, String name, {int broadcastingType = 2}) =>
+    Channel(
+      broadcastingType: broadcastingType,
+      networkId: 1,
+      transportStreamId: 1,
+      serviceId: serviceId,
+      serviceType: 1,
+      channelNumber: serviceId,
+      serviceName: name,
+    );
 
 EpgEvent _event(
   int id,
@@ -219,12 +221,22 @@ void main() {
       );
     }
 
-    Widget host(Widget child, {EpgGuide? guide}) {
+    Widget host(Widget child, {EpgGuide? guide, EpgGuide? csGuide}) {
       return ProviderScope(
         overrides: [
           epgGuideProvider.overrideWith((ref, r) async => guide ?? _guide()),
           bsEpgGuideProvider.overrideWith(
             (ref, r) async => const EpgGuide(broadcastingType: 3, services: []),
+          ),
+          csChannelsProvider.overrideWith(
+            (ref, r) async => [
+              for (final service in csGuide?.services ?? const [])
+                service.channel,
+            ],
+          ),
+          csEpgGuideProvider.overrideWith(
+            (ref, r) async =>
+                csGuide ?? const EpgGuide(broadcastingType: 4, services: []),
           ),
         ],
         child: MaterialApp(home: child),
@@ -254,6 +266,31 @@ void main() {
       // The shared detail dialog, with the reservation action
       // for an event that has not ended.
       expect(find.text('録画予約'), findsOneWidget);
+    });
+
+    testWidgets('CS programmes are included in the search', (tester) async {
+      final start = DateTime.now().toUtc().add(const Duration(days: 1));
+      final csGuide = EpgGuide(
+        broadcastingType: 4,
+        services: [
+          EpgServiceGuide(
+            channel: _channel(101, 'CS映画局', broadcastingType: 4),
+            events: [_event(101, start, title: 'CSだけの映画', genre: 6)],
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        host(
+          const EpgSearchScreen(reg: _reg),
+          guide: futureGuide(),
+          csGuide: csGuide,
+        ),
+      );
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), 'CSだけ');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('CSだけの映画'), findsOneWidget);
+      expect(find.textContaining('CS映画局'), findsOneWidget);
     });
 
     testWidgets('typing is debounced before it searches (plan 98)', (
