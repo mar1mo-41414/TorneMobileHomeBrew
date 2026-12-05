@@ -181,6 +181,16 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、同期オフセットを設定として永続化する形に変え、'
         'Live の遅延補正には本家の再生バッファ設定を加算するようにしました。',
   ),
+  FeatureCredit(
+    name: '一覧・番組表・Fire TV 操作の改善',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.16 から取り込み',
+    note:
+        '録画済み・予約一覧に局ロゴと3桁チャンネル番号を表示し、'
+        'サムネイルのアナモルフィック補正、BS/CS 番組表の表示範囲だけを'
+        '組み立てる軽量化、Fire TV リモコンの決定長押し・メニューキーでの'
+        '操作メニュー表示を取り込みました。チャンネル切替表示のロゴの'
+        '余白除去は mod.15 の知見です。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

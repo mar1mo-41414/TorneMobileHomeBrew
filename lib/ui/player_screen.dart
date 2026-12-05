@@ -221,6 +221,7 @@ import '../app/variant.dart';
 import '../app/playback_event_log.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
+import 'channel_badge.dart';
 import 'epg_screen.dart' show showEpgEventDetail;
 import 'jikkyo_momentum_graph.dart';
 import 'jikkyo_overlay.dart';
@@ -254,6 +255,7 @@ class PlayerZapTarget {
     required this.start,
     this.serviceKey,
     this.jikkyoSource,
+    this.logoBytes,
   });
 
   /// Display name: the channel's name, as the player's
@@ -277,6 +279,12 @@ class PlayerZapTarget {
   /// the comment session against it; null leaves the
   /// switched-to channel without comments.
   final JikkyoChannelSource? jikkyoSource;
+
+  /// The station logo for the switching header, when the
+  /// caller has it (channel_badge.dart). Shown on the
+  /// tight plate with no added white padding (fork
+  /// mod.15).
+  final List<int>? logoBytes;
 }
 
 /// How a Jikkyo channel match was reached, for the
@@ -2865,12 +2873,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       children: [
         Expanded(child: side(prevIndex, previous: true)),
         Expanded(
-          child: Text(
-            targets[_zapIndex].name,
-            style: theme.textTheme.titleLarge,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (targets[_zapIndex].logoBytes != null) ...[
+                ChannelLogoPlate(
+                  bytes: targets[_zapIndex].logoBytes!,
+                  width: 40,
+                  height: 22,
+                ),
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                child: Text(
+                  targets[_zapIndex].name,
+                  style: theme.textTheme.titleLarge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           ),
         ),
         Expanded(child: side(nextIndex, previous: false)),

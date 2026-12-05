@@ -12,6 +12,7 @@ import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
+import 'channel_badge.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'schedule_form.dart';
@@ -133,16 +134,23 @@ class _ScheduleList extends ConsumerWidget {
               final s = list[i];
               return ListTile(
                 selected: s.id == selectedId,
-                leading: const Icon(Icons.event_note_outlined),
+                // Station logo + 3-digit number lead the
+                // row (channel_badge.dart); the programme
+                // title (or station name) and the date /
+                // time / recording mode follow in reading
+                // order.
+                leading: ChannelIdentity(reg: reg, channel: s.channel),
                 title: Text(
-                  '${formatDateTimeWithWeekdayJst(s.start)} '
-                  '${channelDisplayName(channels, s.channel)}',
+                  s.title ?? channelDisplayName(channels, s.channel),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
+                  '${formatDateTimeWithWeekdayJst(s.start)} '
                   '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
                   ' (${formatDurationSeconds(s.durationSeconds)})'
                   ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                  '${s.title != null ? ' ${s.title}' : ''}',
+                  '${s.title != null ? ' ${channelDisplayName(channels, s.channel)}' : ''}',
                 ),
                 trailing: s.priorityFlag != 0
                     ? const Icon(Icons.priority_high, size: 18)
