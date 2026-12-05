@@ -192,6 +192,23 @@ const List<FeatureCredit> featureCredits = [
         'バッファ調整を取り込みました。本家ではプロキシ方式に合わせて作り直し、'
         'ディスクキャッシュ前提の方式は使っていません。',
   ),
+  FeatureCredit(
+    name: 'ニコニコ実況の詳細表示設定',
+    source: 'tak の torne mobile HB KAI から取り込み',
+    note:
+        '文字サイズとスクロール速度の微調整、基本文字色と縁取りの色・太さ、'
+        '不透明度、同時表示数と秒間表示数、投稿者指定の色・サイズ・位置の'
+        '反映有無を設定できるようにしました。表示設定だけを初期化することも'
+        'できます。既定値は従来の表示そのままです。',
+  ),
+  FeatureCredit(
+    name: 'nasne の表示名と登録機器フィルター',
+    source: 'tak の torne mobile HB KAI から取り込み',
+    note:
+        '登録した nasne にアプリ内だけの表示名を付けられ、設定の登録一覧と'
+        'ホームの本体情報に反映します。表示名・機器名・アドレスで登録一覧を'
+        '絞り込むこともできます。表示名は登録情報とは別に保存します。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

@@ -476,11 +476,58 @@ class JikkyoSettingsNotifier extends Notifier<JikkyoSettings> {
   }
 
   Future<void> setOpacity(int opacityPercent) {
-    if (!jikkyoOpacityOptions.contains(opacityPercent)) {
+    if (opacityPercent < 0 || opacityPercent > 100) {
       return Future.value();
     }
     return _update(state.copyWith(opacityPercent: opacityPercent));
   }
+
+  Future<void> setFontSizePercent(int percent) {
+    if (percent < jikkyoFontSizePercentMin ||
+        percent > jikkyoFontSizePercentMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(fontSizePercent: percent));
+  }
+
+  Future<void> setSpeedPercent(int percent) {
+    if (percent < jikkyoSpeedPercentMin || percent > jikkyoSpeedPercentMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(speedPercent: percent));
+  }
+
+  Future<void> setBaseColorValue(int value) =>
+      _update(state.copyWith(baseColorValue: 0xFF000000 | (value & 0xFFFFFF)));
+
+  Future<void> setOutlineColorValue(int value) => _update(
+    state.copyWith(outlineColorValue: 0xFF000000 | (value & 0xFFFFFF)),
+  );
+
+  Future<void> setOutlineWidthTenths(int tenths) {
+    if (tenths < jikkyoOutlineWidthAuto ||
+        tenths > jikkyoOutlineWidthTenthsMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(outlineWidthTenths: tenths));
+  }
+
+  Future<void> setMaxPerSecond(int count) {
+    if (count < 0 || count > jikkyoMaxPerSecondMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(maxPerSecond: count));
+  }
+
+  Future<void> setUsePosterSize(bool enabled) =>
+      _update(state.copyWith(usePosterSize: enabled));
+
+  Future<void> setUsePosterPosition(bool enabled) =>
+      _update(state.copyWith(usePosterPosition: enabled));
+
+  /// Display choices only back to their defaults; timing,
+  /// NG words and channel mappings stay.
+  Future<void> resetDisplay() => _update(state.resetDisplay());
 
   Future<void> setTextSize(JikkyoTextSizePreset size) =>
       _update(state.copyWith(textSize: size));
@@ -489,7 +536,7 @@ class JikkyoSettingsNotifier extends Notifier<JikkyoSettings> {
       _update(state.copyWith(speed: speed));
 
   Future<void> setMaxConcurrent(int count) {
-    if (!jikkyoMaxConcurrentOptions.contains(count)) {
+    if (count < jikkyoMaxConcurrentMin || count > jikkyoMaxConcurrentMax) {
       return Future.value();
     }
     return _update(state.copyWith(maxConcurrentComments: count));
