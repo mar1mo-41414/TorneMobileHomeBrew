@@ -171,6 +171,18 @@ const List<FeatureCredit> featureCredits = [
         '情報を取り直します。設定画面から Tailscale アプリを開くこともできます。',
   ),
   FeatureCredit(
+    name: 'アンテナ Pro モード・ビープ音・通信速度テスト・定期ヘルス監視',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.16 から取り込み',
+    note:
+        'アンテナ受信レベルに Pro モード (統計・ピーク保持・レベル/BER の二軸診断・'
+        '横長画面向け配置) と、レベルで音程が変わる連続ビープ音 (既定オフ) を'
+        '加えました。nasne 通信速度テストは手動実行のみで、録画・視聴中は'
+        '実行せず、中止もできます。定期ヘルス監視は既定オフで、異常と復旧の'
+        'ときだけ通知します。取り込みにあたり、速度テストは再生ストリームでは'
+        'なく番組表データの転送で測る形にし、Pro 表示は推定の電波単位を出さず'
+        'nasne の報告値とその統計だけを表示します。',
+  ),
+  FeatureCredit(
     name: 'ニコニコ実況オーバーレイ',
     source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) から取り込み',
     note:

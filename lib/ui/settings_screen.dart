@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/debug_log.dart';
+import '../app/health_monitor.dart';
 import '../app/log_export.dart';
 import '../app/log_folder.dart';
 import '../app/log_share.dart';
@@ -27,6 +28,7 @@ import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
 import 'jikkyo_settings_screen.dart';
+import 'nasne_speed_test_screen.dart';
 import 'nasuka_speech_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'tv_focus.dart';
@@ -283,6 +285,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
             ),
+          if (selected != null)
+            ListTile(
+              title: const Text('nasne 通信速度テスト'),
+              subtitle: const Text('応答速度と転送速度を手動で測定します (録画・視聴中は実行しません)'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => NasneSpeedTestScreen(reg: selected),
+                ),
+              ),
+            ),
+          const NasneHealthSetting(),
           SwitchListTile(
             title: const Text('次の話を自動再生'),
             subtitle: const Text('シリーズの録画を再生し終えたら、続けて次の話を再生します'),
@@ -1067,5 +1082,131 @@ class NasukaSuffixSetting extends ConsumerWidget {
     } finally {
       controller.dispose();
     }
+  }
+}
+
+/// Periodic nasne health monitoring (adopted from
+/// nullpon19's fork, mod.16): off by default, one small
+/// check per interval, abnormal/recovery notifications
+/// on transitions only. Android checks in the
+/// background; iOS notifies from the foreground checker;
+/// other platforms show the status here only.
+class NasneHealthSetting extends ConsumerStatefulWidget {
+  const NasneHealthSetting({super.key});
+
+  @override
+  ConsumerState<NasneHealthSetting> createState() => _NasneHealthSettingState();
+}
+
+class _NasneHealthSettingState extends ConsumerState<NasneHealthSetting> {
+  bool? _notificationPermission;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() async {
+      final platform = ref.read(diagnosticsPlatformProvider);
+      await ref.read(nasneHealthProvider.notifier).refreshBackgroundState();
+      if (platform.notificationsSupported) {
+        final granted = await platform.hasNotificationPermission();
+        if (mounted) setState(() => _notificationPermission = granted);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final view = ref.watch(nasneHealthProvider);
+    final platform = ref.watch(diagnosticsPlatformProvider);
+    final config = view.config;
+    final notifier = ref.read(nasneHealthProvider.notifier);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          title: const Text('nasne 定期ヘルス監視'),
+          subtitle: Text(
+            nasneHealthStatusLabel(
+              config: config,
+              state: view.state,
+              lastCheckedAt: view.lastCheckedAt,
+            ),
+          ),
+          value: config.enabled,
+          onChanged: (value) async {
+            await notifier.setConfig(config.copyWith(enabled: value));
+            if (value && platform.notificationsSupported) {
+              final granted = await platform.requestNotificationPermission();
+              if (mounted) {
+                setState(() => _notificationPermission = granted);
+              }
+            }
+          },
+        ),
+        if (config.enabled) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('確認間隔', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                SegmentedButton<int>(
+                  segments: [
+                    for (final minutes in nasneHealthIntervalChoices)
+                      ButtonSegment(value: minutes, label: Text('$minutes分')),
+                  ],
+                  selected: {config.intervalMinutes},
+                  onSelectionChanged: (selection) => notifier.setConfig(
+                    config.copyWith(intervalMinutes: selection.first),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text('通知音', style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                SegmentedButton<NasneHealthSound>(
+                  segments: [
+                    for (final sound in NasneHealthSound.values)
+                      ButtonSegment(value: sound, label: Text(sound.label)),
+                  ],
+                  selected: {config.sound},
+                  onSelectionChanged: (selection) => notifier.setConfig(
+                    config.copyWith(sound: selection.first),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  platform.backgroundHealthSupported
+                      ? 'アプリを閉じている間も、間隔ごとに1回だけ応答を確認します。'
+                            '異常と復旧のときだけ通知します。'
+                      : platform.notificationsSupported
+                      ? 'アプリを開いている間だけ確認し、異常と復旧のときだけ通知します。'
+                      : 'この環境では通知に対応していないため、状態はこの画面にだけ表示します。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          if (platform.notificationsSupported &&
+              _notificationPermission == false)
+            ListTile(
+              title: const Text('通知が許可されていません'),
+              subtitle: const Text('異常・復旧の通知を受け取るには、通知の許可が必要です'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await platform.openNotificationSettings();
+              },
+            ),
+          if (platform.notificationsSupported &&
+              _notificationPermission == true)
+            ListTile(
+              title: const Text('通知設定を開く'),
+              subtitle: const Text('OS の通知設定で、通知の出し方を変更できます'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => platform.openNotificationSettings(),
+            ),
+        ],
+      ],
+    );
   }
 }

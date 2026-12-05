@@ -1,5 +1,7 @@
+import AVFoundation
 import Flutter
 import UIKit
+import UserNotifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -35,6 +37,13 @@ import UIKit
       forPlugin: "ExternalBrowserChannels")
     {
       ExternalBrowserHub.shared.register(messenger: browserRegistrar.messenger())
+    }
+    // Diagnostics / health channel (fork mod.16 import):
+    // antenna beep and health notifications.
+    if let diagnosticsRegistrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "DiagnosticsChannels")
+    {
+      DiagnosticsHub.shared.register(messenger: diagnosticsRegistrar.messenger())
     }
     // Native app icon channel (plan 173).
     if let appIconRegistrar = engineBridge.pluginRegistry.registrar(
@@ -216,5 +225,144 @@ final class AppIconHub {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+
+/// Diagnostics / health channel (fork mod.16 import): the
+/// antenna beep tone and health notifications. iOS has no
+/// background periodic check here — the Dart foreground
+/// checker notifies while the app runs, and the settings
+/// screen says so.
+final class DiagnosticsHub {
+  static let shared = DiagnosticsHub()
+
+  private let engine = AVAudioEngine()
+  private var sourceNode: AVAudioSourceNode?
+  private var phase: Double = 0
+  private var frequencyHz: Double = 0
+
+  func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "com.markun.tmhb/diagnostics", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(false)
+        return
+      }
+      let args = call.arguments as? [String: Any] ?? [:]
+      switch call.method {
+      case "beepStart":
+        result(self.beepStart(frequencyHz: args["frequencyHz"] as? Double ?? 0))
+      case "beepStop":
+        self.beepStop()
+        result(nil)
+      case "hasNotificationPermission":
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+          DispatchQueue.main.async {
+            result(settings.authorizationStatus == .authorized
+              || settings.authorizationStatus == .provisional)
+          }
+        }
+      case "requestNotificationPermission":
+        UNUserNotificationCenter.current().requestAuthorization(
+          options: [.alert, .sound]
+        ) { granted, _ in
+          DispatchQueue.main.async { result(granted) }
+        }
+      case "openNotificationSettings":
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+          UIApplication.shared.open(url, options: [:]) { success in
+            result(success)
+          }
+        } else {
+          result(false)
+        }
+      case "showHealthNotification":
+        self.showNotification(
+          title: args["title"] as? String ?? "",
+          body: args["body"] as? String ?? "",
+          abnormal: args["abnormal"] as? Bool ?? false,
+          sound: args["sound"] as? String ?? "standard")
+        result(true)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func beepStart(frequencyHz: Double) -> Bool {
+    guard frequencyHz > 0 else { return false }
+    self.frequencyHz = frequencyHz
+    if engine.isRunning { return true }
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      try session.setActive(true)
+    } catch {
+      return false
+    }
+    let format = AVAudioFormat(
+      standardFormatWithSampleRate: 44100, channels: 1)!
+    let node = AVAudioSourceNode { [weak self] _, _, frameCount, audioBufferList in
+      guard let self else { return noErr }
+      let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+      let step = 2.0 * Double.pi * self.frequencyHz / 44100.0
+      for frame in 0..<Int(frameCount) {
+        // Modest amplitude: an aiming aid, not an alarm.
+        let value = Float(sin(self.phase) * 0.18)
+        self.phase += step
+        if self.phase > 2.0 * Double.pi { self.phase -= 2.0 * Double.pi }
+        for buffer in buffers {
+          let samples = buffer.mData!.assumingMemoryBound(to: Float.self)
+          samples[frame] = value
+        }
+      }
+      return noErr
+    }
+    sourceNode = node
+    engine.attach(node)
+    engine.connect(node, to: engine.mainMixerNode, format: format)
+    do {
+      try engine.start()
+      return true
+    } catch {
+      beepStop()
+      return false
+    }
+  }
+
+  private func beepStop() {
+    frequencyHz = 0
+    if engine.isRunning { engine.stop() }
+    if let node = sourceNode {
+      engine.disconnectNodeOutput(node)
+      engine.detach(node)
+      sourceNode = nil
+    }
+  }
+
+  private func showNotification(
+    title: String, body: String, abnormal: Bool, sound: String
+  ) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    switch sound {
+    case "silent":
+      content.sound = nil
+    case "alarm":
+      // iOS offers no separate alarm sound to apps; the
+      // critical-sounding default is the closest normal
+      // presentation, and the settings screen notes the
+      // platform difference.
+      content.sound = .default
+    default:
+      content.sound = .default
+    }
+    let request = UNNotificationRequest(
+      identifier: abnormal ? "nasne-health-alert" : "nasne-health-recovery",
+      content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(request)
   }
 }
