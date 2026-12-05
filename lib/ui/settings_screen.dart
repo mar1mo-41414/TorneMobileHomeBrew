@@ -48,10 +48,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _openingLogFolder = false;
   bool _exportingLogs = false;
   final _manualHost = TextEditingController();
+  final _deviceFilter = TextEditingController();
+  String _deviceFilterQuery = '';
 
   @override
   void dispose() {
     _manualHost.dispose();
+    _deviceFilter.dispose();
     super.dispose();
   }
 
@@ -59,6 +62,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
+    final displayNames = ref.watch(nasneDisplayNamesProvider);
     final debugSettings = ref.watch(debugSettingsProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
@@ -80,55 +84,90 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               padding: const EdgeInsets.all(16),
               child: Text(userMessageForError(e)),
             ),
-            data: (list) => Column(
-              children: [
-                if (list.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text('登録済みの nasne はありません。下の「探す」か手動登録で追加してください。'),
-                  ),
-                for (final reg in list)
-                  ListTile(
-                    // Tapping the row selects the device, as the
-                    // radio icon promises; the popup menu keeps
-                    // the same action for discoverability.
-                    onTap: selected?.host == reg.host
-                        ? null
-                        : () => _onRegistrationAction('select', reg),
-                    leading: Icon(
-                      selected?.host == reg.host
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
+            data: (list) {
+              final visible = filterRegistrations(
+                list,
+                displayNames,
+                _deviceFilterQuery,
+              );
+              return Column(
+                children: [
+                  if (list.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('登録済みの nasne はありません。下の「探す」か手動登録で追加してください。'),
                     ),
-                    title: Text(reg.friendlyName),
-                    subtitle: Text('${reg.host}\nMAC ${maskMac(reg.macAddr)}'),
-                    isThreeLine: true,
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (action) =>
-                          _onRegistrationAction(action, reg),
-                      itemBuilder: (context) => [
-                        if (selected?.host != reg.host)
+                  if (list.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: AppTextField(
+                        controller: _deviceFilter,
+                        decoration: const InputDecoration(
+                          labelText: '登録済み nasne を絞り込む',
+                          hintText: '表示名・機器名・アドレス',
+                          prefixIcon: Icon(Icons.filter_alt_outlined),
+                        ),
+                        onChanged: (value) =>
+                            setState(() => _deviceFilterQuery = value),
+                      ),
+                    ),
+                  if (list.isNotEmpty && visible.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('絞り込みに合う nasne はありません。'),
+                    ),
+                  for (final reg in visible)
+                    ListTile(
+                      // Tapping the row selects the device, as the
+                      // radio icon promises; the popup menu keeps
+                      // the same action for discoverability.
+                      onTap: selected?.host == reg.host
+                          ? null
+                          : () => _onRegistrationAction('select', reg),
+                      leading: Icon(
+                        selected?.host == reg.host
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                      ),
+                      title: Text(resolveNasneDisplayName(reg, displayNames)),
+                      subtitle: Text(
+                        resolveNasneDisplayName(reg, displayNames) ==
+                                reg.friendlyName
+                            ? '${reg.host}\nMAC ${maskMac(reg.macAddr)}'
+                            : '${reg.friendlyName}・${reg.host}\nMAC ${maskMac(reg.macAddr)}',
+                      ),
+                      isThreeLine: true,
+                      trailing: PopupMenuButton<String>(
+                        onSelected: (action) =>
+                            _onRegistrationAction(action, reg),
+                        itemBuilder: (context) => [
+                          if (selected?.host != reg.host)
+                            const PopupMenuItem(
+                              value: 'select',
+                              child: Text('この nasne を使う'),
+                            ),
                           const PopupMenuItem(
-                            value: 'select',
-                            child: Text('この nasne を使う'),
+                            value: 'rename',
+                            child: Text('アプリ内の表示名'),
                           ),
-                        const PopupMenuItem(
-                          value: 'verify',
-                          child: Text('登録を検証'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'home',
-                          child: Text('nasneHOME を開く'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'remove',
-                          child: Text('登録を解除'),
-                        ),
-                      ],
+                          const PopupMenuItem(
+                            value: 'verify',
+                            child: Text('登録を検証'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'home',
+                            child: Text('nasneHOME を開く'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'remove',
+                            child: Text('登録を解除'),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            ),
+                ],
+              );
+            },
           ),
           const Divider(),
           _sectionTitle(context, 'nasne を探す'),
@@ -617,10 +656,50 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _registerDevice(device);
   }
 
+  /// Edits the viewer-chosen display name for [reg]. An empty
+  /// name clears it, falling back to the device's own name.
+  /// The name is stored apart from the registration record.
+  Future<void> _editDisplayName(RegisteredNasne reg) async {
+    final current =
+        ref.read(nasneDisplayNamesProvider)[nasneDisplayNameKey(reg)] ?? '';
+    final controller = TextEditingController(text: current);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('アプリ内の表示名'),
+        content: AppTextField(
+          controller: controller,
+          decoration: InputDecoration(
+            labelText: '表示名',
+            hintText: reg.friendlyName,
+            helperText: '空にすると機器名 (${reg.friendlyName}) に戻ります',
+          ),
+          autofocus: true,
+          onSubmitted: (value) => Navigator.of(context).pop(value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (result == null) return;
+    await ref.read(nasneDisplayNamesProvider.notifier).setName(reg, result);
+  }
+
   Future<void> _onRegistrationAction(String action, RegisteredNasne reg) async {
     switch (action) {
       case 'select':
         await ref.read(selectedHostProvider.notifier).select(reg.host);
+      case 'rename':
+        await _editDisplayName(reg);
       case 'verify':
         try {
           final ok = await ref.read(registrationServiceProvider).verify(reg);
@@ -655,11 +734,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         final ok = await confirmDialog(
           context,
           title: '登録を解除',
-          message: '${reg.friendlyName} (${reg.host}) の登録を解除しますか？',
+          message:
+              '${resolveNasneDisplayName(reg, ref.read(nasneDisplayNamesProvider))} (${reg.host}) の登録を解除しますか？',
           confirmLabel: '解除',
         );
         if (!ok) return;
         await ref.read(registrationsProvider.notifier).remove(reg.host);
+        await ref.read(nasneDisplayNamesProvider.notifier).setName(reg, '');
         if (ref.read(selectedHostProvider) == reg.host) {
           await ref.read(selectedHostProvider.notifier).select(null);
         }
