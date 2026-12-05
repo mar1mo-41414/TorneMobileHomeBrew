@@ -2,7 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
-#include <flutter/flutter_windows.h>
+#include <flutter_windows.h>
 #include <flutter/standard_method_codec.h>
 #include <windowsx.h>
 
