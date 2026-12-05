@@ -240,10 +240,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
                 const SizedBox(height: 8),
-                SegmentedButton<bool>(
+                SegmentedButton<PlaybackQuality>(
                   segments: const [
-                    ButtonSegment(value: false, label: Text('元画質 (DR)')),
-                    ButtonSegment(value: true, label: Text('モバイル')),
+                    ButtonSegment(value: PlaybackQuality.dr, label: Text('DR')),
+                    ButtonSegment(value: PlaybackQuality.x3, label: Text('3倍')),
+                    ButtonSegment(
+                      value: PlaybackQuality.mobile,
+                      label: Text('モバイル'),
+                    ),
                   ],
                   selected: {ref.watch(playbackQualityProvider)},
                   onSelectionChanged: (selection) => ref
@@ -253,6 +257,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(height: 8),
                 Text(
                   'TV 視聴と録画再生を開始するときの画質です。'
+                  '選んだ画質がない番組・録画では、取得できる画質で再生します。'
                   '各視聴画面で画質を変更すると、この値も更新されます。',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),

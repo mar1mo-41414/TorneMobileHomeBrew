@@ -1558,7 +1558,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('元画質 (DR)'), findsOneWidget);
+    expect(find.text('DR'), findsOneWidget);
     expect(find.text('モバイル'), findsOneWidget);
 
     // No selection change: the engine receives the original res.
@@ -1604,7 +1604,7 @@ void main() {
 
   Finder qualityButton() => find.descendant(
     of: find.byType(TitleDetailView),
-    matching: find.byType(SegmentedButton<bool>),
+    matching: find.byType(SegmentedButton<PlaybackQuality>),
   );
 
   testWidgets(
@@ -1625,9 +1625,12 @@ void main() {
 
       // The saved mobile choice is the starting selection, and
       // playback uses it without the choice being touched.
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        true,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.mobile},
+      );
       await tester.tap(find.text('再生'));
       await tester.pumpAndSettle();
       expect(engine.lastRes?.quality, 'mobile');
@@ -1635,7 +1638,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Changing the choice writes back to the saved value.
-      await tester.tap(find.text('元画質 (DR)'));
+      await tester.tap(find.text('DR'));
       await tester.pumpAndSettle();
       expect(await fixture.keyValues.read('playback_use_mobile'), 'false');
       await tester.tap(find.text('再生'));
@@ -1662,9 +1665,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // Nothing saved: the original quality is the start.
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        false,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.dr},
+      );
 
       await tester.tap(find.text('モバイル'));
       await tester.pumpAndSettle();
@@ -1674,9 +1680,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('モバイル付きタイトル'));
       await tester.pumpAndSettle();
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        true,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.mobile},
+      );
     },
   );
 
@@ -1813,7 +1822,7 @@ void main() {
 
     expect(find.text('ライブ番組A'), findsWidgets);
     expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('元画質 (DR)'), findsOneWidget);
+    expect(find.text('DR'), findsOneWidget);
     expect(find.text('モバイル'), findsOneWidget);
 
     // No selection change: the engine receives the original res.

@@ -283,41 +283,62 @@ final epgReservedStyleProvider =
       EpgReservedStyleNotifier.new,
     );
 
-/// The playback quality every viewing starts with (Discord
-/// request, 2026-11-21): false = the content's original quality
-/// (DR / 3倍 as recorded), true = the mobile transcode. One
-/// value serves live viewing and recordings alike — the plan-33
-/// choice is the same original/mobile pair on both detail
-/// screens. The value is the single one the settings screen's
-/// default and the detail screens' choices both read and
-/// write: changing the quality on a detail screen updates it,
-/// so the next viewing starts where the last one left off.
-/// Nothing stored means the variant's starting quality
-/// (app/variant.dart): the original quality for the standard
-/// edition, the mobile transcode for the TV edition.
-class PlaybackQualityNotifier extends Notifier<bool> {
-  static const _key = 'playback_use_mobile';
+/// The playback quality every viewing starts with: an
+/// explicit DR / 3倍 / モバイル choice (fork import: tak's
+/// torne mobile HB KAI; the model and its per-content
+/// fallback live in core/playback_quality.dart). One value
+/// serves live viewing and recordings alike — the choice is
+/// the same on both detail screens, each presenting only
+/// the qualities its content actually offers. The value is
+/// the single one the settings screen's default and the
+/// detail screens' choices both read and write: changing
+/// the quality on a detail screen updates it, so the next
+/// viewing starts where the last one left off.
+///
+/// Persistence migrates the legacy boolean
+/// ('playback_use_mobile', false = the original quality,
+/// true = the mobile transcode): a stored explicit value
+/// ('playback_quality') wins, the legacy boolean is read
+/// when no explicit value exists, and every write stores
+/// both — the boolean as mobile-or-not — so a downgrade to
+/// a build predating the explicit model keeps the closest
+/// equivalent of the choice. Nothing stored means the
+/// variant's starting quality (app/variant.dart): DR for
+/// the standard edition, the mobile transcode for the TV
+/// edition.
+class PlaybackQualityNotifier extends Notifier<PlaybackQuality> {
+  static const _key = 'playback_quality';
+  static const _legacyKey = 'playback_use_mobile';
 
   @override
-  bool build() {
+  PlaybackQuality build() {
     final variant = ref.watch(appVariantProvider);
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
-      final value = await store.read(_key);
-      if (value != null) state = value == 'true';
+      final explicit = parsePlaybackQuality(await store.read(_key));
+      final restored =
+          explicit ??
+          playbackQualityFromLegacyUseMobile(await store.read(_legacyKey));
+      if (restored != null && ref.mounted) state = restored;
     });
-    return variant.defaultUseMobilePlayback;
+    return variant.defaultPlaybackQuality;
   }
 
-  Future<void> set(bool useMobile) async {
-    state = useMobile;
-    await ref.read(keyValueStoreProvider).write(_key, '$useMobile');
+  Future<void> set(PlaybackQuality quality) async {
+    state = quality;
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(_key, quality.value);
+    await store.write(
+      _legacyKey,
+      quality == PlaybackQuality.mobile ? 'true' : 'false',
+    );
   }
 }
 
-final playbackQualityProvider = NotifierProvider<PlaybackQualityNotifier, bool>(
-  PlaybackQualityNotifier.new,
-);
+final playbackQualityProvider =
+    NotifierProvider<PlaybackQualityNotifier, PlaybackQuality>(
+      PlaybackQualityNotifier.new,
+    );
 
 /// The viewer's playback buffer choice (plan 126): how much
 /// content the playback path banks ahead of the play position,

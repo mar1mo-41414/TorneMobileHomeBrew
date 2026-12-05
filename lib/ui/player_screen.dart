@@ -225,6 +225,7 @@ import 'epg_screen.dart' show showEpgEventDetail;
 import 'jikkyo_momentum_graph.dart';
 import 'jikkyo_overlay.dart';
 import 'jikkyo_policy.dart';
+import 'player_audio_policy.dart';
 import 'player_cache_policy.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
@@ -584,6 +585,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// bar.
   List<Duration> _chapters = const [];
 
+  /// Chapter presses gathered into one seek (KAI fork
+  /// import; see ChapterSeekCoalescer): a burst of presses
+  /// issues only the final target, so the proxy upstream
+  /// is not re-established for intermediate chapters.
+  late final ChapterSeekCoalescer _chapterSeeks = ChapterSeekCoalescer(
+    _issueChapterSeek,
+  );
+
+  /// The demuxer read-ahead last applied for chapter
+  /// movement, and the position bucket it was computed in
+  /// (recomputed at most once per bucket; see
+  /// chapterReadAheadSeconds).
+  int? _chapterReadAheadApplied;
+  int? _chapterReadAheadBucket;
+
+  /// The device's Android SDK int, snapshotted in
+  /// initState: the Android 9 audio adjustment branches
+  /// on it at every open (player_audio_policy).
+  int? _androidSdkInt;
+
+  /// The live-start AAC recovery tracker and its expiry
+  /// timer (player_audio_policy): a transient packet error
+  /// at a live join is held for a bounded window instead
+  /// of failing the start, and surfaced if playback does
+  /// not start inside it.
+  final LiveAudioStartupRecovery _audioStartup = LiveAudioStartupRecovery();
+  Timer? _audioStartupTimer;
+
   /// The latest duration the player reported, kept for
   /// the Jikkyo momentum graph's position fraction
   /// (plan 176). Zero until the demuxer names one.
@@ -881,6 +910,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // was read at startup (app/android_sdk.dart); an unknown
     // value keeps the long-standing async default.
     final androidSdkInt = ref.read(androidSdkIntProvider);
+    _androidSdkInt = androidSdkInt;
     _legacySyncMpvInit = shouldUseLegacySyncMpvInit(
       isAndroid: Platform.isAndroid,
       androidSdkInt: androidSdkInt,
@@ -924,6 +954,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (playing) {
           _playing = true;
           _watchdog?.cancel();
+          if (_audioStartup.onPlaybackStarted()) {
+            _audioStartupTimer?.cancel();
+            _diag(
+              DiagCategory.playback,
+              'player: live AAC startup error recovered '
+              '(playback started inside the recovery window)',
+            );
+          }
           // A (re)start clears any interruption state
           // (plan 80): playback is running again, whether it
           // recovered on its own or the user resumed it.
@@ -977,6 +1015,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _subscriptions.add(
       _player.stream.position.listen((position) {
         _lastPosition = position;
+        _updateChapterReadAhead(position);
         _updateNextCountdown(position);
         // The freeze watch's heartbeat (plan 175): any
         // movement of the position is an advance.
@@ -1041,6 +1080,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           _diag(
             DiagCategory.playback,
             'player: ignoring an error during a channel switch',
+          );
+          return;
+        }
+        final audioDecision = _audioStartup.onError(
+          error,
+          live: widget.live,
+          alreadyPlaying: _playing,
+          now: DateTime.now(),
+        );
+        if (audioDecision == LiveAudioStartupDecision.hold) {
+          // A transient AAC packet error at the live join
+          // (player_audio_policy): hold it for the bounded
+          // recovery window. Playback starting inside the
+          // window recovers it silently; the timer surfaces
+          // it as the start failure if it does not. The
+          // watchdog keeps running either way.
+          _diag(
+            DiagCategory.playback,
+            'player: holding live AAC startup error for '
+            '${liveAudioStartupRecoveryWindow.inSeconds}s '
+            'recovery window',
+          );
+          _audioStartupTimer ??= Timer(
+            liveAudioStartupRecoveryWindow,
+            _onAudioStartupWindowExpired,
           );
           return;
         }
@@ -1370,6 +1434,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (_playingNow) {
         _playing = true;
         _watchdog?.cancel();
+        // Playback reached during the switch also recovers
+        // a held AAC startup error (player_audio_policy);
+        // the playing listener held it back while zapping.
+        if (_audioStartup.onPlaybackStarted()) {
+          _audioStartupTimer?.cancel();
+        }
       }
     });
   }
@@ -2265,8 +2335,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// chapter buttons, which exist only when the title
   /// has points and follow the same seekable signal as
   /// the skip buttons; a side with no point is a no-op.
-  Future<void> _seekToChapter({required bool forward}) async {
-    final position = _player.state.position;
+  ///
+  /// Presses are coalesced (KAI fork import): the target
+  /// is computed from a still-pending press when one is
+  /// waiting — the reported position has not moved yet —
+  /// and only the final target of a burst is issued, so
+  /// intermediate chapters never re-establish the proxy
+  /// upstream for a position nobody watches.
+  void _seekToChapter({required bool forward}) {
+    final position = _chapterSeeks.pendingTarget ?? _player.state.position;
     final target = forward
         ? nextChapterTarget(chapters: _chapters, position: position)
         : previousChapterTarget(chapters: _chapters, position: position);
@@ -2283,11 +2360,72 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       'player: chapter seek ${forward ? 'next' : 'previous'} '
       'to ${target.inSeconds}s (plan 112)',
     );
+    _chapterSeeks.request(target);
+  }
+
+  /// Issues the coalesced chapter seek. A refusal is
+  /// classified on the error stream like a skip's (see
+  /// [_skipSeek]).
+  Future<void> _issueChapterSeek(Duration target) async {
     try {
       await _player.seek(target);
     } catch (e) {
       _diag(DiagCategory.playback, 'player: chapter seek failed: $e');
     }
+  }
+
+  /// Keeps the next chapter point inside the demuxer's
+  /// in-memory read-ahead (KAI fork import; see
+  /// chapterReadAheadSeconds), so the common single step
+  /// forward is served locally instead of round-tripping
+  /// the proxy. Recordings with chapter points only,
+  /// recomputed at most once per five-second position
+  /// bucket and applied only on change; the demuxer byte
+  /// caps set at open stay the memory limit, and no disk
+  /// cache is involved.
+  void _updateChapterReadAhead(Duration position) {
+    if (!mounted || widget.live || _chapters.isEmpty) return;
+    final bucket = position.inSeconds ~/ 5;
+    if (bucket == _chapterReadAheadBucket) return;
+    _chapterReadAheadBucket = bucket;
+    final bufferSeconds = ref.read(playbackBufferProvider);
+    final seconds = chapterReadAheadSeconds(
+      chapters: _chapters,
+      position: position,
+      normalSeconds: bufferSeconds > 0 ? bufferSeconds : 10,
+    );
+    if (seconds == _chapterReadAheadApplied) return;
+    _chapterReadAheadApplied = seconds;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    unawaited(
+      platform.setProperty('demuxer-readahead-secs', '$seconds').catchError((
+        Object e,
+      ) {
+        _diag(
+          DiagCategory.playback,
+          'player: chapter read-ahead set failed: $e',
+        );
+      }),
+    );
+  }
+
+  /// The live AAC recovery window expired without playback
+  /// starting (player_audio_policy): the held packet error
+  /// is the start failure it would have been without the
+  /// hold. Surfaced once; the watchdog is left to its own
+  /// arbitration of the same start.
+  void _onAudioStartupWindowExpired() {
+    _audioStartupTimer = null;
+    if (!_audioStartup.onWindowExpired() || !mounted) return;
+    if (_playing || _error != null) return;
+    _diag(
+      DiagCategory.playback,
+      'player: live AAC startup error not recovered inside '
+      'the window; failing the start',
+    );
+    _ring('player_error', {'live': widget.live, 'started': false});
+    setState(() => _error = 'Error decoding audio.');
   }
 
   /// Pokes the mpv event loop once the player's handle
@@ -2337,6 +2475,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _open() async {
     _opening = true;
+    // Each open is a fresh start for the live AAC recovery
+    // hold: a burst held on the previous channel/session
+    // must not excuse this one (player_audio_policy).
+    _audioStartup.reset();
+    _audioStartupTimer?.cancel();
+    _audioStartupTimer = null;
     _diag(DiagCategory.playback, 'player: opening ${_session.mediaUri}');
     try {
       final platform = _player.platform;
@@ -2440,6 +2584,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           DiagCategory.playback,
           'player: mpv cache=$cacheMode (live=${widget.live})',
         );
+        // The Android 9 audio buffer adjustment (KAI fork
+        // import; see player_audio_policy): API 28 handheld
+        // live playback only, every other environment gets
+        // no options and keeps its audio settings untouched.
+        final audioOptions = android9LiveAudioOptions(
+          isAndroid: Platform.isAndroid,
+          live: widget.live,
+          tvVariant: _tvVariant,
+          androidSdkInt: _androidSdkInt,
+        );
+        for (final option in audioOptions.entries) {
+          await platform.setProperty(option.key, option.value);
+        }
+        if (audioOptions.isNotEmpty) {
+          _diag(
+            DiagCategory.playback,
+            'player: android 9 live audio options applied: '
+            '$audioOptions',
+          );
+        }
       }
       final start =
           (!widget.live &&
@@ -2778,6 +2942,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
         (name: 'live timer', run: () => _liveTimer?.cancel()),
+        (name: 'audio startup timer', run: () => _audioStartupTimer?.cancel()),
+        (name: 'chapter seeks', run: () => _chapterSeeks.cancel()),
         (
           name: 'jikkyo',
           run: () {

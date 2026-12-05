@@ -1234,19 +1234,19 @@ class TitleDetailView extends ConsumerStatefulWidget {
 }
 
 class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
-  /// Playback quality choice (plan 33): false = the title's
-  /// original resource (DR / 3倍), true = the mobile transcode.
-  /// The visit starts from the saved quality
-  /// (playbackQualityProvider) and a change here writes back
-  /// to it, so the choice carries to the next viewing. Null
-  /// until the viewer touches the choice on this visit — the
-  /// saved value, including its asynchronous restore, shows
-  /// through meanwhile.
-  bool? _useMobileChoice;
+  /// Playback quality choice (plan 33; explicit DR / 3倍 /
+  /// モバイル since the KAI fork import). The visit starts
+  /// from the saved quality (playbackQualityProvider) and a
+  /// change here writes back to it, so the choice carries to
+  /// the next viewing. Null until the viewer touches the
+  /// choice on this visit — the saved value, including its
+  /// asynchronous restore, shows through meanwhile.
+  PlaybackQuality? _qualityChoice;
 
   /// The quality in effect on this visit: this screen's own
   /// choice once made, the saved quality otherwise.
-  bool get _useMobile => _useMobileChoice ?? ref.read(playbackQualityProvider);
+  PlaybackQuality get _quality =>
+      _qualityChoice ?? ref.read(playbackQualityProvider);
 
   /// A playback start is in flight (plan 35). Starting takes a
   /// second or more (credentials -> HEAD -> AKE -> proxy); the
@@ -1288,8 +1288,8 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     // once made, the saved quality otherwise. Watching the
     // saved quality rebuilds this view when its asynchronous
     // restore lands.
-    final bool useMobile =
-        _useMobileChoice ?? ref.watch(playbackQualityProvider);
+    final PlaybackQuality preferredQuality =
+        _qualityChoice ?? ref.watch(playbackQualityProvider);
     // The protection state this view shows is the loaded
     // list's: a successful toggle rewrites it there (plan 103),
     // and this view is rebuilt with the updated title.
@@ -1306,11 +1306,11 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
       for (final r in t.res)
         if (r.quality != null) r.quality!,
     ];
-    final originalRes = t.originalRes;
-    final mobileRes = t.mobileRes;
-    final originalLabel = originalRes?.quality == null
-        ? '元画質'
-        : '元画質 (${resQualityLabel(originalRes!.quality)})';
+    // Only the qualities this title actually offers are
+    // presented; the saved preference resolves onto one of
+    // them (core/playback_quality.dart).
+    final availableQualities = t.res.availableQualities;
+    final effectiveQuality = t.res.effectiveQuality(preferredQuality);
     return ListView(
       padding: const EdgeInsets.all(16),
       // TV: D-pad traversal can only move to children the
@@ -1404,17 +1404,20 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           Text(t.longDescription!),
         ],
         const SizedBox(height: 24),
-        if (mobileRes != null) ...[
+        if (availableQualities.length > 1) ...[
           Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<bool>(
+          SegmentedButton<PlaybackQuality>(
             segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
+              for (final quality in availableQualities)
+                ButtonSegment(
+                  value: quality,
+                  label: Text(t.res.qualityLabel(quality)),
+                ),
             ],
-            selected: {useMobile},
+            selected: {effectiveQuality!},
             onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
+              setState(() => _qualityChoice = selection.first);
               ref.read(playbackQualityProvider.notifier).set(selection.first);
             },
           ),
@@ -1490,8 +1493,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     final engine = ref.read(deviceServicesProvider(reg)).playback;
     if (!engine.isSupported) return null;
     final res =
-        (_useMobile ? episode.mobileRes : episode.originalRes) ??
-        episode.res.first;
+        episode.res.resForPreferredQuality(_quality) ?? episode.res.first;
     final session = await engine.startPlayback(episode, res);
     return NextEpisodePlayback(
       session: session,
@@ -1520,8 +1522,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     final next = nextChaseTitle(current: finished, titles: titles);
     if (next == null || next.res.isEmpty) return null;
     if (!services.playback.isSupported) return null;
-    final res =
-        (_useMobile ? next.mobileRes : next.originalRes) ?? next.res.first;
+    final res = next.res.resForPreferredQuality(_quality) ?? next.res.first;
     final session = await services.playback.startPlayback(next, res);
     return NextEpisodePlayback(session: session, title: next);
   }
@@ -1537,8 +1538,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
       showSnack(context, '再生可能なコンテンツがありません');
       return;
     }
-    final res =
-        (_useMobile ? title.mobileRes : title.originalRes) ?? title.res.first;
+    final res = title.res.resForPreferredQuality(_quality) ?? title.res.first;
     // Resume (plan 86): a title the viewer stopped midway offers
     // its recorded position. Ask before starting — beginning a
     // session is the expensive step, and the choice belongs
