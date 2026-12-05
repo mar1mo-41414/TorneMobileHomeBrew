@@ -347,18 +347,20 @@ class LiveChannelDetailView extends ConsumerStatefulWidget {
 }
 
 class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
-  /// Playback quality choice (plan 33, shared with recordings).
+  /// Playback quality choice (plan 33, shared with recordings;
+  /// explicit DR / 3倍 / モバイル since the KAI fork import).
   /// The visit starts from the saved quality
   /// (playbackQualityProvider) and a change here writes back
   /// to it, so the choice carries to the next viewing. Null
   /// until the viewer touches the choice on this visit — the
   /// saved value, including its asynchronous restore, shows
   /// through meanwhile.
-  bool? _useMobileChoice;
+  PlaybackQuality? _qualityChoice;
 
   /// The quality in effect on this visit: this screen's own
   /// choice once made, the saved quality otherwise.
-  bool get _useMobile => _useMobileChoice ?? ref.read(playbackQualityProvider);
+  PlaybackQuality get _quality =>
+      _qualityChoice ?? ref.read(playbackQualityProvider);
 
   /// A viewing start is in flight (plan 35 guard, shared with
   /// recordings): while set, the button is disabled and _watch
@@ -375,13 +377,13 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     // once made, the saved quality otherwise. Watching the
     // saved quality rebuilds this view when its asynchronous
     // restore lands.
-    final bool useMobile =
-        _useMobileChoice ?? ref.watch(playbackQualityProvider);
-    final originalRes = ch.originalRes;
-    final mobileRes = ch.mobileRes;
-    final originalLabel = originalRes?.quality == null
-        ? '元画質'
-        : '元画質 (${resQualityLabel(originalRes!.quality)})';
+    final PlaybackQuality preferredQuality =
+        _qualityChoice ?? ref.watch(playbackQualityProvider);
+    // Only the qualities this channel actually offers are
+    // presented; the saved preference resolves onto one of
+    // them (core/playback_quality.dart).
+    final availableQualities = ch.res.availableQualities;
+    final effectiveQuality = ch.res.effectiveQuality(preferredQuality);
     final start = ch.programStart;
     final end = ch.programEnd;
     return ListView(
@@ -429,17 +431,20 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
           Text(ch.longDescription!),
         ],
         const SizedBox(height: 24),
-        if (mobileRes != null) ...[
+        if (availableQualities.length > 1) ...[
           Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<bool>(
+          SegmentedButton<PlaybackQuality>(
             segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
+              for (final quality in availableQualities)
+                ButtonSegment(
+                  value: quality,
+                  label: Text(ch.res.qualityLabel(quality)),
+                ),
             ],
-            selected: {useMobile},
+            selected: {effectiveQuality!},
             onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
+              setState(() => _qualityChoice = selection.first);
               ref.read(playbackQualityProvider.notifier).set(selection.first);
             },
           ),
@@ -470,8 +475,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
       return;
     }
     final res =
-        (_useMobile ? channel.mobileRes : channel.originalRes) ??
-        channel.res.first;
+        channel.res.resForPreferredQuality(_quality) ?? channel.res.first;
     setState(() => _starting = true);
     try {
       await startPlaybackAndShowPlayer(
@@ -561,13 +565,13 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     );
     for (final band in visible) {
       if (!band.channels.any((c) => c.id == channel.id)) continue;
-      final useMobile = _useMobile;
+      final quality = _quality;
       final targets = <PlayerZapTarget>[];
       var index = -1;
       for (final c in band.channels) {
         if (c.res.isEmpty) continue;
         if (c.id == channel.id) index = targets.length;
-        final res = (useMobile ? c.mobileRes : c.originalRes) ?? c.res.first;
+        final res = c.res.resForPreferredQuality(quality) ?? c.res.first;
         targets.add(
           PlayerZapTarget(
             name: c.channelName ?? c.programTitle,
