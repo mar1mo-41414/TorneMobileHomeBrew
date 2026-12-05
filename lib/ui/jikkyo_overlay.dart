@@ -25,8 +25,26 @@ import '../core/jikkyo/jikkyo_models.dart';
 /// [viewportHeight], aligned with Fire TV 10-foot viewing & subtitle sizing.
 double resolveJikkyoBaseFontSize(
   JikkyoTextSizePreset preset,
-  double viewportHeight,
-) {
+  double viewportHeight, {
+  double? referencePictureHeight,
+  double? pictureHeight,
+}) {
+  // Mini player: scale from the size the text had in the normal
+  // window, so shrinking the picture shrinks the comments with
+  // it instead of stopping at the normal minimum size.
+  if (referencePictureHeight != null &&
+      pictureHeight != null &&
+      referencePictureHeight.isFinite &&
+      referencePictureHeight > 0 &&
+      pictureHeight.isFinite &&
+      pictureHeight > 0) {
+    final atReference = (referencePictureHeight * preset.viewportHeightFactor)
+        .clamp(14.0, 84.0)
+        .toDouble();
+    return (atReference * pictureHeight / referencePictureHeight)
+        .clamp(8.0, 84.0)
+        .toDouble();
+  }
   final safeHeight = viewportHeight.isFinite && viewportHeight > 0
       ? viewportHeight
       : 540.0;
@@ -127,6 +145,8 @@ class JikkyoDanmakuOverlay extends StatefulWidget {
     this.playbackRate = 1.0,
     this.avoidBottomSubtitles = false,
     this.previewLoopComments,
+    this.referencePictureHeight,
+    this.pictureHeight,
   });
 
   final JikkyoSettings settings;
@@ -135,6 +155,12 @@ class JikkyoDanmakuOverlay extends StatefulWidget {
   final double playbackRate;
   final bool avoidBottomSubtitles;
   final List<JikkyoComment>? previewLoopComments;
+
+  /// Mini player scaling reference: the picture height before
+  /// shrinking, and the current picture height. Both null in the
+  /// normal window, keeping the usual viewport-based size.
+  final double? referencePictureHeight;
+  final double? pictureHeight;
 
   @override
   State<JikkyoDanmakuOverlay> createState() => _JikkyoDanmakuOverlayState();
@@ -248,11 +274,20 @@ class _JikkyoDanmakuOverlayState extends State<JikkyoDanmakuOverlay>
   }
 
   double _resolvedBaseFontSize(double viewHeight) =>
-      (resolveJikkyoBaseFontSize(widget.settings.textSize, viewHeight) *
+      (resolveJikkyoBaseFontSize(
+                widget.settings.textSize,
+                viewHeight,
+                referencePictureHeight: widget.referencePictureHeight,
+                pictureHeight: widget.pictureHeight,
+              ) *
               widget.settings.fontSizePercent /
               100)
-          .clamp(10.0, 168.0)
+          // Mini mode shrinks with the picture below the normal
+          // floor (the resolver's own minimum is 8 there).
+          .clamp(widget.referencePictureHeight == null ? 10.0 : 8.0, 168.0)
           .toDouble();
+
+  double get _minLaneHeight => widget.referencePictureHeight == null ? 18 : 10;
 
   double _commentFontSize(JikkyoComment comment, double baseFontSize) {
     switch (widget.settings.effectiveSize(comment)) {
@@ -369,7 +404,7 @@ class _JikkyoDanmakuOverlayState extends State<JikkyoDanmakuOverlay>
   }
 
   int _usableLaneCount(double viewHeight, double baseFontSize) {
-    final laneHeight = math.max(18.0, baseFontSize * 1.22);
+    final laneHeight = math.max(_minLaneHeight, baseFontSize * 1.22);
     final usableRatio =
         (widget.avoidBottomSubtitles && widget.settings.avoidSubtitleArea)
         ? 0.72
@@ -562,6 +597,7 @@ class _JikkyoDanmakuOverlayState extends State<JikkyoDanmakuOverlay>
                 activeItems: _active,
                 spriteLookup: (comment) => _spriteFor(comment, baseFont),
                 baseFontSize: baseFont,
+                minLaneHeight: _minLaneHeight,
                 opacity: opacity,
                 avoidSubtitleArea:
                     widget.avoidBottomSubtitles &&
@@ -581,6 +617,7 @@ class _JikkyoDanmakuPainter extends CustomPainter {
     required this.activeItems,
     required this.spriteLookup,
     required this.baseFontSize,
+    required this.minLaneHeight,
     required this.opacity,
     required this.avoidSubtitleArea,
   }) : super(repaint: repaint);
@@ -588,6 +625,7 @@ class _JikkyoDanmakuPainter extends CustomPainter {
   final List<_ActiveDanmakuItem> activeItems;
   final _CachedCommentSprite Function(JikkyoComment comment) spriteLookup;
   final double baseFontSize;
+  final double minLaneHeight;
   final double opacity;
   final bool avoidSubtitleArea;
 
@@ -595,7 +633,7 @@ class _JikkyoDanmakuPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (activeItems.isEmpty || size.width <= 0 || size.height <= 0) return;
 
-    final laneHeight = math.max(18.0, baseFontSize * 1.22);
+    final laneHeight = math.max(minLaneHeight, baseFontSize * 1.22);
     final usableRatio = avoidSubtitleArea ? 0.72 : 0.94;
     final usableHeight = math.max(
       laneHeight,
@@ -642,6 +680,7 @@ class _JikkyoDanmakuPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _JikkyoDanmakuPainter oldDelegate) {
     return oldDelegate.baseFontSize != baseFontSize ||
+        oldDelegate.minLaneHeight != minLaneHeight ||
         oldDelegate.opacity != opacity ||
         oldDelegate.avoidSubtitleArea != avoidSubtitleArea;
   }

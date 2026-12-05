@@ -306,6 +306,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
+          if (Platform.isWindows)
+            SwitchListTile(
+              secondary: const Icon(Icons.mouse_outlined),
+              title: const Text('Windowsでクリック式操作表示'),
+              subtitle: const Text('マウスを動かしても操作表示を出さず、映像のクリックで出し入れします'),
+              value: ref.watch(playerClickOsdProvider),
+              onChanged: (value) =>
+                  ref.read(playerClickOsdProvider.notifier).setEnabled(value),
+            ),
           // The playback buffer setting is mobile / TV only
           // this round (plan 126); the desktop builds do not
           // show it.
