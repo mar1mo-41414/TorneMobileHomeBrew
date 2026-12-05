@@ -33,6 +33,7 @@ export 'jikkyo/jikkyo_playback_controller.dart';
 export 'parsing/chapter.dart';
 export 'parsing/didl.dart';
 export 'parsing/epg.dart';
+export 'parsing/thumbnail.dart';
 export 'parsing/xsrs.dart';
 export 'arib_b24.dart';
 export 'dtcp/ake.dart';

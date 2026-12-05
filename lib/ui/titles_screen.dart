@@ -68,6 +68,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
+import 'channel_badge.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -79,6 +80,7 @@ import 'title_list_filter.dart';
 import 'title_selection_policy.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
 import 'tv_focus.dart';
+import 'tv_long_press.dart';
 import 'widgets.dart';
 
 /// The resume start a title offers (plan 86): the position the
@@ -942,10 +944,34 @@ class _TitleListState extends ConsumerState<_TitleList> {
                   )
                 : _TitleLeading(reg: reg, title: t),
             title: BroadcastTitleRow(title: t.title),
-            subtitle: Text(
-              '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-              '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-              '${t.channelName != null ? ' ${t.channelName}' : ''}',
+            // Station identity first (logo + 3-digit
+            // number, channel_badge.dart), then the
+            // broadcast date/time; attribute badges ride
+            // the title row above (epg_title_badges.dart).
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    ChannelIdentity(reg: reg, channel: t.channel),
+                    if (t.channelName != null) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          t.channelName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+                  '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}',
+                ),
+              ],
             ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -973,9 +999,16 @@ class _TitleListState extends ConsumerState<_TitleList> {
           // only listens for the secondary button, so
           // the tile's own gestures are untouched.
           if (_selecting) return tile;
-          return GestureDetector(
-            onSecondaryTap: () => _showTitleQuickMenu(t),
-            child: tile,
+          // Fire TV: select long-press / menu key opens
+          // the same quick menu (tv_long_press.dart); a
+          // short select activates the row on release.
+          return TvLongPressMenu(
+            onActivate: () => widget.onSelect(t, twoPane),
+            onMenu: () => _showTitleQuickMenu(t),
+            child: GestureDetector(
+              onSecondaryTap: () => _showTitleQuickMenu(t),
+              child: tile,
+            ),
           );
         }
 
@@ -1089,7 +1122,9 @@ class _TitleLeading extends ConsumerWidget {
         bytes,
         width: 64,
         height: 36,
-        fit: BoxFit.cover,
+        // The 360x240 frame is anamorphic 16:9: stretch
+        // it back instead of cropping the sides away.
+        fit: isNasneAnamorphicThumbnailBmp(bytes) ? BoxFit.fill : BoxFit.cover,
         errorBuilder: (_, _, _) => fallback,
       ),
     );
@@ -1117,7 +1152,9 @@ class _TitleThumbnailBanner extends ConsumerWidget {
     if (bytes == null) return const SizedBox.shrink();
     final image = Image.memory(
       bytes,
-      fit: BoxFit.cover,
+      // Anamorphic 360x240 -> 16:9 stretch (see
+      // _TitleLeading); other images keep cover.
+      fit: isNasneAnamorphicThumbnailBmp(bytes) ? BoxFit.fill : BoxFit.cover,
       errorBuilder: (_, _, _) => const SizedBox.shrink(),
     );
     return Padding(

@@ -221,6 +221,16 @@ const List<FeatureCredit> featureCredits = [
         'ホームの本体情報に反映します。表示名・機器名・アドレスで登録一覧を'
         '絞り込むこともできます。表示名は登録情報とは別に保存します。',
   ),
+  FeatureCredit(
+    name: '一覧・番組表・Fire TV 操作の改善',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.16 から取り込み',
+    note:
+        '録画済み・予約一覧に局ロゴと3桁チャンネル番号を表示し、'
+        'サムネイルのアナモルフィック補正、BS/CS 番組表の表示範囲だけを'
+        '組み立てる軽量化、Fire TV リモコンの決定長押し・メニューキーでの'
+        '操作メニュー表示を取り込みました。チャンネル切替表示のロゴの'
+        '余白除去は mod.15 の知見です。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the

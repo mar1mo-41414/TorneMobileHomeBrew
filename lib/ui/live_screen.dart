@@ -566,6 +566,14 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     for (final band in visible) {
       if (!band.channels.any((c) => c.id == channel.id)) continue;
       final quality = _quality;
+      // Station logos for the switching header, from the
+      // band's logo map when it has already loaded; the
+      // header simply omits the logo otherwise.
+      final logos = switch (liveBandKind(band)) {
+        LiveBandKind.bs => ref.read(bsChannelLogosProvider(reg)).value,
+        LiveBandKind.cs => ref.read(csChannelLogosProvider(reg)).value,
+        _ => ref.read(channelLogosProvider(reg)).value,
+      };
       final targets = <PlayerZapTarget>[];
       var index = -1;
       for (final c in band.channels) {
@@ -582,6 +590,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
               c.serviceId,
             ),
             jikkyoSource: _jikkyoSourceFor(c),
+            logoBytes: c.serviceId == null ? null : logos?[c.serviceId],
           ),
         );
       }
