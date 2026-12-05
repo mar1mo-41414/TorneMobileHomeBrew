@@ -11,6 +11,7 @@ import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
+import '../app/weekly_schedule.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -75,6 +76,7 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
                   );
                 }
               },
+              onDeleted: () => setState(() => _selectedId = null),
             ),
     );
   }
@@ -85,11 +87,13 @@ class _ScheduleList extends ConsumerWidget {
     required this.reg,
     required this.selectedId,
     required this.onSelect,
+    required this.onDeleted,
   });
 
   final RegisteredNasne reg;
   final String? selectedId;
   final void Function(RecordSchedule schedule, bool twoPane) onSelect;
+  final VoidCallback onDeleted;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -114,6 +118,7 @@ class _ScheduleList extends ConsumerWidget {
         : const <Channel>[];
     final channels = [...terrestrial, ...bs, ...cs];
     return asyncSection(schedules, (list) {
+      final weeklyGroups = weeklyScheduleGroups(list);
       if (list.isEmpty) {
         return const Center(child: Text('予約はありません'));
       }
@@ -131,6 +136,7 @@ class _ScheduleList extends ConsumerWidget {
             itemCount: list.length,
             itemBuilder: (context, i) {
               final s = list[i];
+              final weeklyGroup = weeklyGroups[s.id];
               return ListTile(
                 selected: s.id == selectedId,
                 leading: const Icon(Icons.event_note_outlined),
@@ -142,6 +148,7 @@ class _ScheduleList extends ConsumerWidget {
                   '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
                   ' (${formatDurationSeconds(s.durationSeconds)})'
                   ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
+                  '${weeklyGroup == null ? '' : ' 毎週 ${weeklyGroup.occurrenceOf(s.id)}/${weeklyGroup.total}'}'
                   '${s.title != null ? ' ${s.title}' : ''}',
                 ),
                 trailing: s.priorityFlag != 0
@@ -164,7 +171,12 @@ class _ScheduleList extends ConsumerWidget {
                 flex: 6,
                 child: selected == null
                     ? const Center(child: Text('予約を選択してください'))
-                    : ScheduleDetailView(reg: reg, schedule: selected),
+                    : ScheduleDetailView(
+                        reg: reg,
+                        schedule: selected,
+                        weeklyGroup: weeklyGroups[selected.id],
+                        onDeleted: onDeleted,
+                      ),
               ),
             ],
           );
@@ -192,9 +204,14 @@ class ScheduleDetailPage extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('予約の詳細')),
       body: asyncSection(schedules, (list) {
+        final weeklyGroups = weeklyScheduleGroups(list);
         for (final s in list) {
           if (s.id == scheduleId) {
-            return ScheduleDetailView(reg: reg, schedule: s);
+            return ScheduleDetailView(
+              reg: reg,
+              schedule: s,
+              weeklyGroup: weeklyGroups[s.id],
+            );
           }
         }
         return const Center(child: Text('予約が見つかりません'));
@@ -210,11 +227,17 @@ class ScheduleDetailView extends ConsumerWidget {
     super.key,
     required this.reg,
     required this.schedule,
+    this.weeklyGroup,
     this.onDeleted,
   });
 
   final RegisteredNasne reg;
   final RecordSchedule schedule;
+
+  /// The visible weekly chain this reservation belongs to, if any.
+  /// This is inferred from concrete list items; the device list does
+  /// not carry a native repeat rule.
+  final WeeklyScheduleGroup? weeklyGroup;
 
   /// Called after a successful delete (wide layouts clear the pane).
   final VoidCallback? onDeleted;
@@ -258,6 +281,22 @@ class ScheduleDetailView extends ConsumerWidget {
         FieldRow(label: '長さ', value: formatDurationSeconds(s.durationSeconds)),
         FieldRow(label: '画質モード', value: qualityModeLabel(s.desiredQualityMode)),
         FieldRow(label: '優先フラグ', value: '${s.priorityFlag}'),
+        if (weeklyGroup != null) ...[
+          FieldRow(
+            label: '繰り返し',
+            value:
+                '毎週（表示中 ${weeklyGroup!.total} 回中 '
+                '${weeklyGroup!.occurrenceOf(s.id)} 回目）',
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '編集・時刻変更・「この回を削除」はこの回だけに適用されます。'
+              '表示中の毎週予約をまとめて取り消す場合は、'
+              '「毎週予約をすべて削除」を使ってください。',
+            ),
+          ),
+        ],
         FieldRow(label: '条件 ID', value: s.conditionId),
         // recordDestinationId is deliberately not shown (plan 28):
         // on a reservation it is the creator's desired/template
@@ -293,8 +332,14 @@ class ScheduleDetailView extends ConsumerWidget {
             OutlinedButton.icon(
               onPressed: () => _delete(context, ref),
               icon: const Icon(Icons.delete_outline),
-              label: const Text('削除'),
+              label: Text(weeklyGroup == null ? '削除' : 'この回を削除'),
             ),
+            if (weeklyGroup != null)
+              OutlinedButton.icon(
+                onPressed: () => _deleteWeeklyGroup(context, ref),
+                icon: const Icon(Icons.delete_sweep_outlined),
+                label: const Text('毎週予約をすべて削除'),
+              ),
           ],
         ),
       ],
@@ -324,5 +369,62 @@ class ScheduleDetailView extends ConsumerWidget {
       showSnack(context, '予約を削除しました');
       if (Navigator.of(context).canPop()) Navigator.of(context).pop();
     }
+  }
+
+  Future<void> _deleteWeeklyGroup(BuildContext context, WidgetRef ref) async {
+    final group = weeklyGroup;
+    if (group == null) return;
+    final first = group.schedules.first;
+    final last = group.schedules.last;
+    final ok = await confirmDialog(
+      context,
+      title: '毎週予約をすべて削除',
+      message:
+          '${formatDateTimeWithWeekdayJst(first.start)} から '
+          '${formatDateTimeWithWeekdayJst(last.start)} までの'
+          '毎週予約 ${group.total} 件をすべて削除しますか？',
+    );
+    if (!ok || !context.mounted) return;
+
+    final result = await deleteWeeklyScheduleGroup(
+      ref.read(deviceServicesProvider(reg)).schedules,
+      group,
+    );
+    ref.invalidate(schedulesProvider(reg));
+    if (!context.mounted) return;
+
+    if (!result.isComplete) {
+      final selectedDeleted = result.deleted.any((s) => s.id == schedule.id);
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('毎週予約を一部削除できませんでした'),
+          content: Text(
+            '削除 ${result.deleted.length} 件です。\n'
+            '${formatDateTimeWithWeekdayJst(result.failed!.start)} の回で'
+            '失敗しました（${userMessageForError(result.error!)}）。'
+            '残り ${result.notAttempted.length + 1} 件は削除されていません。',
+          ),
+          actions: [
+            FilledButton(
+              autofocus: isTvVariant(context),
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('閉じる'),
+            ),
+          ],
+        ),
+      );
+      if (selectedDeleted) {
+        onDeleted?.call();
+        if (context.mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      }
+      return;
+    }
+
+    onDeleted?.call();
+    showSnack(context, '毎週予約を ${result.deleted.length} 件削除しました');
+    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
   }
 }
