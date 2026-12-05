@@ -5,6 +5,10 @@
     <!-- Lets the app hold a WifiManager.MulticastLock so SSDP
          M-SEARCH responses are not filtered by the Wi-Fi driver. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- Lets the background-pause countdown notification post
+         (fork import, mod.15). Runtime-requested on API 33+;
+         a refusal only silences the countdown. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Lets the credential import look for a credentials.env
          file in the Downloads folder (plan 127). Only the legacy
          storage model needs it, hence the maxSdkVersion cap; on

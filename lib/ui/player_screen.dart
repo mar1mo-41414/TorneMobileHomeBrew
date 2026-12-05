@@ -216,6 +216,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../app/background_session_notifier.dart';
 import '../app/mpv_compat.dart';
 import '../app/variant.dart';
 import '../app/playback_event_log.dart';
@@ -477,7 +478,8 @@ class PlayerScreen extends ConsumerStatefulWidget {
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends ConsumerState<PlayerScreen> {
+class _PlayerScreenState extends ConsumerState<PlayerScreen>
+    with WidgetsBindingObserver {
   late final Player _player;
   late final VideoController _videoController;
   late final WakelockSession _wakelockSession;
@@ -710,6 +712,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   /// Whole seconds left on the countdown card, when it shows.
   int? _countdownSeconds;
+
+  // -- Background pause / auto-release (fork import, mod.15) --
+  //
+  // On mobile (iOS / Android, not the TV edition) leaving
+  // the app pauses playback and starts the auto-release
+  // clock: the session keeps holding the unit for the
+  // viewer's chosen minutes — a live timeshift bank keeps
+  // filling meanwhile — with a one-minute countdown
+  // notification, then suspends the upstream (tuner /
+  // stream slot and AKE session freed) and offers the
+  // in-place resume on return. Desktop and TV never enter
+  // this state; their background behaviour is unchanged.
+
+  /// The notification bridge; inert off mobile.
+  final BackgroundSessionNotifier _bgNotifier = BackgroundSessionNotifier();
+
+  /// Playback is paused because the app went to the
+  /// background, and the auto-release clock is running.
+  bool _pausedByBackground = false;
+
+  /// The auto-release (or the notification's end action)
+  /// suspended the upstream; the resume re-authenticates.
+  bool _releasedByBackgroundIdle = false;
+  DateTime? _backgroundPausedAt;
+  Timer? _backgroundIdleReleaseTimer;
+
+  /// Whether the background-pause flow applies here.
+  bool get _backgroundPauseApplies =>
+      !_tvVariant && (Platform.isIOS || Platform.isAndroid);
 
   void _ring(String event, [Map<String, Object?> fields = const {}]) {
     _eventLog?.record(event, fields);
@@ -1063,6 +1094,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           );
           return;
         }
+        if (_releasedByBackgroundIdle) {
+          // The release cut the stream under mpv; its
+          // complaint is the expected echo, and the release
+          // notice already owns the screen.
+          _diag(
+            DiagCategory.playback,
+            'player: ignoring an error after the background release',
+          );
+          return;
+        }
         _wakelockSession.setPlaying(false);
         _watchdog?.cancel();
         _ring('player_error', {'live': widget.live, 'started': _playing});
@@ -1122,8 +1163,187 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _startOrRestartJikkyo();
       }
     });
+    if (_backgroundPauseApplies) {
+      WidgetsBinding.instance.addObserver(this);
+      _bgNotifier.setOnStopRequested(
+        () => _releaseSessionForBackgroundIdle(fromNotificationAction: true),
+      );
+      // Permission is asked as playback opens: it cannot be
+      // asked from the background, which is when the first
+      // countdown would post. A refusal only silences the
+      // countdown; the pause and release still happen.
+      if (ref.read(backgroundIdleReleaseMinutesProvider) > 0) {
+        unawaited(_bgNotifier.requestPermission());
+      }
+    }
     _open();
     _loadChapters();
+  }
+
+  /// The background-pause state machine (fork import,
+  /// mod.15). Hidden/paused enters the pause; resumed
+  /// cancels the clock and the countdown — or, when the
+  /// delay already elapsed while the app was suspended
+  /// and its timer never ran, releases on the spot.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_backgroundPauseApplies) return;
+    if (state == AppLifecycleState.resumed) {
+      _backgroundIdleReleaseTimer?.cancel();
+      _backgroundIdleReleaseTimer = null;
+      unawaited(_bgNotifier.cancelBackgroundSessionNotifications());
+      unawaited(_bgNotifier.endBackgroundGraceTask());
+      if (!_releasedByBackgroundIdle &&
+          shouldAutoReleaseForBackgroundElapsed(
+            backgroundPausedAt: _backgroundPausedAt,
+            now: DateTime.now(),
+            releaseMinutes: ref.read(backgroundIdleReleaseMinutesProvider),
+          )) {
+        unawaited(_releaseSessionForBackgroundIdle());
+      } else {
+        _pausedByBackground = false;
+        _backgroundPausedAt = null;
+      }
+      return;
+    }
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _enterBackgroundPausedState();
+    }
+  }
+
+  /// Enters the background pause: pauses the player (a
+  /// live bank keeps filling behind it), posts the
+  /// countdown notification and arms the auto-release
+  /// timer. Skipped while a switch/open is in flight, on
+  /// an error or interruption, before playback ever
+  /// started, and once already released — those states
+  /// own their own recovery.
+  void _enterBackgroundPausedState() {
+    if (!mounted ||
+        _pausedByBackground ||
+        _releasedByBackgroundIdle ||
+        !_playing ||
+        _completed ||
+        _interrupted ||
+        _error != null ||
+        _zapping ||
+        _opening ||
+        _switchingNext ||
+        _session is! UpstreamSuspendable) {
+      return;
+    }
+    _diag(
+      DiagCategory.playback,
+      'player: entering the background pause '
+      '(live=${widget.live}, playing=$_playingNow)',
+    );
+    _ring('background_pause', {'live': widget.live});
+    _stallTimer?.cancel();
+    if (_playingNow) unawaited(_player.pause());
+    _pausedByBackground = true;
+    final pausedAt = DateTime.now();
+    _backgroundPausedAt = pausedAt;
+    final releaseMinutes = ref.read(backgroundIdleReleaseMinutesProvider);
+    final baseTitle = widget.live
+        ? 'TV 視聴を一時停止中（nasne 接続維持）'
+        : '録画再生を一時停止中（nasne 接続維持）';
+    final summary = _canZap ? widget.zapTargets![_zapIndex].name : widget.title;
+    final payload = buildBackgroundCountdownNotificationPayload(
+      baseTitle: baseTitle,
+      summary: summary,
+      pausedAt: pausedAt,
+      releaseMinutes: releaseMinutes,
+    );
+    unawaited(_bgNotifier.beginBackgroundGraceTask());
+    unawaited(
+      _bgNotifier.showBackgroundSessionNotification(
+        title: baseTitle,
+        body: payload.initialBody,
+        releaseMinutes: releaseMinutes,
+        countdownUpdates: payload.countdownUpdates,
+        releasedTitle: payload.releasedTitle,
+        releasedBody: payload.releasedBody,
+      ),
+    );
+    _backgroundIdleReleaseTimer?.cancel();
+    if (releaseMinutes > 0) {
+      _backgroundIdleReleaseTimer = Timer(
+        Duration(minutes: releaseMinutes),
+        () => unawaited(_releaseSessionForBackgroundIdle()),
+      );
+    }
+  }
+
+  /// Releases the unit from a background pause (fork
+  /// import, mod.15): suspends the upstream stream and
+  /// the AKE session immediately, whichever kind of
+  /// playback holds them, and leaves the interruption
+  /// notice with its resume on screen for the return.
+  /// Idempotent; the timer, the elapsed check on resume
+  /// and the notification action may all arrive.
+  Future<void> _releaseSessionForBackgroundIdle({
+    bool fromNotificationAction = false,
+  }) async {
+    _backgroundIdleReleaseTimer?.cancel();
+    _backgroundIdleReleaseTimer = null;
+    if (!mounted || _releasedByBackgroundIdle || _zapping || _switchingNext) {
+      return;
+    }
+    _releasedByBackgroundIdle = true;
+    _pausedByBackground = false;
+    _backgroundPausedAt = null;
+    _stallTimer?.cancel();
+    _diag(
+      DiagCategory.playback,
+      'player: releasing the session from the background pause '
+      '(fromNotification=$fromNotificationAction)',
+    );
+    _ring('background_release', {
+      'live': widget.live,
+      'fromNotification': fromNotificationAction,
+    });
+    if (_session case final UpstreamSuspendable suspendable) {
+      try {
+        await suspendable.suspendUpstream();
+      } catch (e) {
+        _diag(
+          DiagCategory.playback,
+          'player: background suspendUpstream failed: $e',
+        );
+      }
+    }
+    if (fromNotificationAction) {
+      // The viewer ended it themselves: no released
+      // confirmation is owed. A timer release keeps the
+      // scheduled confirmation, which is its point.
+      unawaited(_bgNotifier.cancelBackgroundSessionNotifications());
+    }
+    unawaited(_bgNotifier.endBackgroundGraceTask());
+    final releaseMinutes = ref.read(backgroundIdleReleaseMinutesProvider);
+    if (mounted) {
+      setState(() {
+        _interrupted = true;
+        _interruptDetail = fromNotificationAction
+            ? '通知から視聴を終了し、nasne との接続を解放しました。'
+            : 'バックグラウンド一時停止が $releaseMinutes 分を'
+                  '超えたため、nasne との接続を自動解放しました。';
+      });
+    }
+  }
+
+  /// Clears the background-pause state for a fresh session
+  /// (a zap, a next episode, a chase follow, a live
+  /// re-sync): the new session starts in the foreground
+  /// with no clock running against it.
+  void _resetBackgroundPauseState() {
+    _backgroundIdleReleaseTimer?.cancel();
+    _backgroundIdleReleaseTimer = null;
+    _pausedByBackground = false;
+    _releasedByBackgroundIdle = false;
+    _backgroundPausedAt = null;
+    unawaited(_bgNotifier.cancelBackgroundSessionNotifications());
+    unawaited(_bgNotifier.endBackgroundGraceTask());
   }
 
   void _onStartTimeout() {
@@ -1146,6 +1366,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// grace period to recover on its own before surfacing
   /// anything.
   void _onPlaybackStopped() {
+    // A background pause stops playback on purpose; the
+    // stall watch must not turn it into an interruption.
+    if (_pausedByBackground || _releasedByBackgroundIdle) return;
     if (!playbackStoppedEarly(
       alreadyPlaying: _playing,
       completed: _completed,
@@ -1164,7 +1387,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _onStallTimeout() {
-    if (!mounted || _playingNow || _completed || _error != null) {
+    if (!mounted ||
+        _playingNow ||
+        _completed ||
+        _error != null ||
+        _pausedByBackground ||
+        _releasedByBackgroundIdle) {
       return;
     }
     _diag(
@@ -1207,6 +1435,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     // reopening.
     _opening = true;
     try {
+      // A background-released session re-establishes its
+      // upstream (fresh AKE included) before the player
+      // re-opens the loopback stream; a session that was
+      // never suspended answers this as a no-op (fork
+      // import, mod.15). A chase resumes at the position
+      // it was left at; live resumes at the edge.
+      if (_session case final UpstreamSuspendable suspendable) {
+        await suspendable.resumeUpstream(
+          forceReauthenticate: _releasedByBackgroundIdle,
+          position: widget.chase ? _lastPosition : null,
+        );
+        _releasedByBackgroundIdle = false;
+        _pausedByBackground = false;
+        _backgroundPausedAt = null;
+      }
       await _player.open(
         Media(
           _session.mediaUri.toString(),
@@ -1325,6 +1568,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       await newSession.stop();
       return;
     }
+    _resetBackgroundPauseState();
     _session = newSession;
     // The new channel starts the way the first one did:
     // the watchdog arbitrates its start, and the playing /
@@ -1412,6 +1656,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       await playback.session.stop();
       return;
     }
+    _resetBackgroundPauseState();
     _session = playback.session;
     _watchdog?.cancel();
     _watchdog = Timer(startTimeout, _onStartTimeout);
@@ -1510,6 +1755,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       await playback.session.stop();
       return;
     }
+    _resetBackgroundPauseState();
     _session = playback.session;
     _watchdog?.cancel();
     _watchdog = Timer(startTimeout, _onStartTimeout);
@@ -1547,6 +1793,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// viewing; recorded playback never starts it.
   void _onLiveTick() {
     if (!mounted) return;
+    // A background pause freezes the picture on purpose;
+    // the freeze watch must not re-sync or give up on it.
+    if (_pausedByBackground || _releasedByBackgroundIdle) return;
     // A session that has played a full minute of content
     // earns the freeze-recovery count back.
     if (_liveAutoResyncs > 0 && _lastPosition >= liveFreezeResetPlayback) {
@@ -1707,6 +1956,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       await newSession.stop();
       return;
     }
+    _resetBackgroundPauseState();
     _session = newSession;
     // The restarted channel starts the way the first one
     // did, as in _zapTo.
@@ -2778,6 +3028,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         (name: 'watchdog', run: () => _watchdog?.cancel()),
         (name: 'stall timer', run: () => _stallTimer?.cancel()),
         (name: 'live timer', run: () => _liveTimer?.cancel()),
+        (
+          name: 'background pause',
+          run: () {
+            if (_backgroundPauseApplies) {
+              WidgetsBinding.instance.removeObserver(this);
+            }
+            _backgroundIdleReleaseTimer?.cancel();
+            _bgNotifier.setOnStopRequested(null);
+            unawaited(_bgNotifier.cancelBackgroundSessionNotifications());
+            unawaited(_bgNotifier.endBackgroundGraceTask());
+          },
+        ),
         (
           name: 'jikkyo',
           run: () {

@@ -181,6 +181,17 @@ const List<FeatureCredit> featureCredits = [
         '取り込みにあたり、同期オフセットを設定として永続化する形に変え、'
         'Live の遅延補正には本家の再生バッファ設定を加算するようにしました。',
   ),
+  FeatureCredit(
+    name: 'バックグラウンド一時停止の自動解放とカウントダウン通知',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.15 から取り込み',
+    note:
+        '再生中にアプリをバックグラウンドへ移すと一時停止し、'
+        '設定した時間が過ぎると nasne との接続 (チューナー/ストリームと '
+        'AKE セッション) を自動で解放します。録画再生でも解放でき、'
+        '残り時間は通知で1分ごとに案内します。'
+        'PiP 本体は取り込まず、汎用のセッション解放と通知として'
+        '本家のプロキシ/再生セッションに合わせて作り直しました。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
