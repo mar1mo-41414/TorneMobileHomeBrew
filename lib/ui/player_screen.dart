@@ -422,7 +422,10 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// null — recordings, and live viewing the caller did
   /// not wire — keeps the player without the strip.
   final RegisteredNasne? miniGuideReg;
-  final Future<List<MiniGuideEntry>> Function()? loadMiniGuide;
+  final Future<List<MiniGuideEntry>> Function(
+    void Function(List<MiniGuideEntry> entries) onPartial,
+  )?
+  loadMiniGuide;
 
   /// The recorded episode this playback is of, when the caller
   /// knows it as a title (fork import: next-episode autoplay).
@@ -907,7 +910,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final load = widget.loadMiniGuide;
     if (load == null) return;
     try {
-      final entries = await load();
+      final entries = await load((partial) {
+        if (!mounted || !_miniGuideOpen) return;
+        setState(() {
+          _miniGuideEntries = partial;
+          _miniGuideLoading = false;
+        });
+      });
       if (!mounted || !_miniGuideOpen) return;
       setState(() {
         _miniGuideEntries = entries;

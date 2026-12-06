@@ -43,6 +43,9 @@ enum DiagCategory {
 
   /// Tailscale app launch attempts.
   tailscale,
+
+  /// All-channel mini guide loading in the live player.
+  miniGuide,
 }
 
 /// A category-filtered diagnostics sink handle.

@@ -117,6 +117,19 @@ void main() {
       expect(diagCategoryLabel(DiagCategory.tailscale), 'Tailscale');
     });
 
+    test('mini guide has its own log switch, default on', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.miniGuide),
+      );
+      expect(diagCategoryLabel(DiagCategory.miniGuide), 'ミニ番組表');
+      // Stored before the switch existed: unset, so on.
+      expect(
+        DebugSettings.decodeCategories('ake,ui'),
+        contains(DiagCategory.miniGuide),
+      );
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

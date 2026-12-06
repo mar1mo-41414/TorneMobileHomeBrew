@@ -16,6 +16,8 @@
 /// already listed item).
 library;
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -491,7 +493,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             zapTargets: zap?.targets,
             zapIndex: zap?.index ?? 0,
             miniGuideReg: reg,
-            loadMiniGuide: () => _loadMiniGuideEntries(ref),
+            loadMiniGuide: (onPartial) => _loadMiniGuideEntries(ref, onPartial),
             // The freeze recovery's restart route (plan
             // 175): the same start this viewing ran.
             liveRestart: () => engine.startLivePlayback(channel, res),
@@ -516,31 +518,105 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
   /// (player_mini_guide.dart): the three band guides with
   /// the subchannel setting applied, as the guide screen
   /// shows them, and the reservation index the schedules
-  /// share. A band whose guide fails to load contributes
-  /// nothing — the strip still shows the other bands.
-  Future<List<MiniGuideEntry>> _loadMiniGuideEntries(WidgetRef ref) async {
+  /// share.
+  ///
+  /// Loading is parallel and progressive: each band is
+  /// reported through [onPartial] as soon as it lands, a
+  /// band already held by its provider is used as-is, and
+  /// every band (and the schedules) is bounded by
+  /// [_miniGuideTimeout]. The previous shape awaited the
+  /// three full eight-day guides and then the schedules
+  /// strictly in series with no bound, so one slow or
+  /// empty satellite band kept the strip spinning for
+  /// minutes even though the terrestrial guide was ready.
+  static const _miniGuideTimeout = Duration(seconds: 10);
+
+  Future<List<MiniGuideEntry>> _loadMiniGuideEntries(
+    WidgetRef ref,
+    void Function(List<MiniGuideEntry> entries) onPartial,
+  ) async {
+    final diag = ref.read(diagLogProvider);
+    final stopwatch = Stopwatch()..start();
+    diag(DiagCategory.miniGuide, 'mini guide load start');
     final showSubchannels = ref.read(showSubchannelsProvider);
-    final guides = <EpgGuide>[];
-    for (final provider in [
-      epgGuideProvider,
-      bsEpgGuideProvider,
-      csEpgGuideProvider,
-    ]) {
-      try {
-        final guide = await ref.read(provider(reg).future);
-        guides.add(guideWithSubchannelSetting(guide, showSubchannels));
-      } catch (_) {
-        // One band's failure leaves the others standing.
-      }
-    }
-    final schedules = await ref
-        .read(schedulesProvider(reg).future)
-        .catchError((_) => const <RecordSchedule>[]);
-    return buildMiniGuideEntries(
-      guides: guides,
+    final providers = [
+      ('terrestrial', epgGuideProvider),
+      ('bs', bsEpgGuideProvider),
+      ('cs', csEpgGuideProvider),
+    ];
+    final guides = List<EpgGuide?>.filled(providers.length, null);
+    var schedules = const <RecordSchedule>[];
+
+    List<MiniGuideEntry> build() => buildMiniGuideEntries(
+      guides: [
+        for (final guide in guides)
+          if (guide != null) guideWithSubchannelSetting(guide, showSubchannels),
+      ],
       now: DateTime.now(),
       reservedIndex: EpgReservedIndex.fromSchedules(schedules),
     );
+
+    Future<void> loadBand(int index) async {
+      final (name, provider) = providers[index];
+      final bandWatch = Stopwatch()..start();
+      try {
+        final held = ref.read(provider(reg));
+        final cached = held.hasValue;
+        final guide = cached
+            ? held.value!
+            : await ref.read(provider(reg).future).timeout(_miniGuideTimeout);
+        guides[index] = guide;
+        final entries = build();
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide band=$name cache=$cached '
+          'services=${guide.services.length} '
+          'events=${guide.services.fold<int>(0, (sum, s) => sum + s.events.length)} '
+          'entries=${entries.length} '
+          'elapsed=${bandWatch.elapsedMilliseconds}ms',
+        );
+        onPartial(entries);
+      } catch (e) {
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide band=$name error=$e '
+          'elapsed=${bandWatch.elapsedMilliseconds}ms',
+        );
+      }
+    }
+
+    Future<void> loadSchedules() async {
+      final scheduleWatch = Stopwatch()..start();
+      try {
+        schedules = await ref
+            .read(schedulesProvider(reg).future)
+            .timeout(_miniGuideTimeout);
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide schedules=${schedules.length} '
+          'elapsed=${scheduleWatch.elapsedMilliseconds}ms',
+        );
+        if (guides.any((guide) => guide != null)) onPartial(build());
+      } catch (e) {
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide schedules error=$e '
+          'elapsed=${scheduleWatch.elapsedMilliseconds}ms',
+        );
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < providers.length; i++) loadBand(i),
+      loadSchedules(),
+    ]);
+    final entries = build();
+    diag(
+      DiagCategory.miniGuide,
+      'mini guide load done entries=${entries.length} '
+      'elapsed=${stopwatch.elapsedMilliseconds}ms',
+    );
+    return entries;
   }
 
   /// The zap targets for viewing [channel] (channel
