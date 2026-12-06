@@ -46,6 +46,23 @@ bool isTailscaleHost(String host) {
   return first == 100 && second >= 64 && second <= 127;
 }
 
+/// Whether the settings entry is shown. Android keeps the
+/// installed check: without the app there is nothing to open.
+/// iOS always shows it: `canOpenURL` depends on the host app's
+/// `LSApplicationQueriesSchemes`, which a sideload host such as
+/// LiveContainer may not carry for this app, so a false answer
+/// there does not prove the Tailscale app is absent. The tap
+/// still attempts the deep link and reports failure normally.
+bool tailscaleLaunchTileVisible({
+  required bool isAndroid,
+  required bool isIOS,
+  required bool tailscaleInstalled,
+}) {
+  if (isIOS) return true;
+  if (isAndroid) return tailscaleInstalled;
+  return false;
+}
+
 /// Whether the startup guard engages at all: Android, the
 /// Tailscale app present, and either the TV edition (whose
 /// cold boot races the VPN regardless of how the unit is

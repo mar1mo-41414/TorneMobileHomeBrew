@@ -46,20 +46,59 @@ class DebugSettings {
         categories: categories ?? this.categories,
       );
 
-  /// Serializes the category set for the key-value store.
+  /// Categories that existed before the known-set record was
+  /// introduced. A stored enabled set without that record came
+  /// from a build knowing only these, so anything newer is
+  /// unset for that user rather than explicitly off.
+  static const legacyKnownCategories = {
+    DiagCategory.ake,
+    DiagCategory.playback,
+    DiagCategory.network,
+    DiagCategory.epg,
+    DiagCategory.discovery,
+    DiagCategory.ui,
+  };
+
+  /// Serializes the enabled category set for the key-value
+  /// store.
   String encodeCategories() => categories.map((c) => c.name).join(',');
 
-  /// Parses a stored category set; null or empty means the
-  /// default (all categories).
-  static Set<DiagCategory> decodeCategories(String? raw) {
-    if (raw == null || raw.isEmpty) return const DebugSettings().categories;
+  /// Serializes every category this build knows. Stored beside
+  /// the enabled set so a later build can tell a newly added
+  /// switch (unset, therefore default on) from one the user
+  /// explicitly turned off (known but not enabled).
+  static String encodeKnownCategories() =>
+      DiagCategory.values.map((c) => c.name).join(',');
+
+  static Set<DiagCategory> _parseCategories(String? raw) {
     final parsed = <DiagCategory>{};
+    if (raw == null || raw.isEmpty) return parsed;
     for (final name in raw.split(',')) {
       for (final category in DiagCategory.values) {
         if (category.name == name.trim()) parsed.add(category);
       }
     }
     return parsed;
+  }
+
+  /// Parses a stored enabled set against the stored known
+  /// set. Categories absent from the known set are new since
+  /// the settings were saved and default on; categories in
+  /// the known set but absent from the enabled set were
+  /// explicitly turned off and stay off. With no stored
+  /// settings at all, every category defaults on.
+  static Set<DiagCategory> decodeCategories(String? raw, {String? knownRaw}) {
+    if (raw == null && knownRaw == null) {
+      return const DebugSettings().categories;
+    }
+    final enabled = _parseCategories(raw);
+    final known = knownRaw == null
+        ? legacyKnownCategories
+        : _parseCategories(knownRaw);
+    for (final category in DiagCategory.values) {
+      if (!known.contains(category)) enabled.add(category);
+    }
+    return enabled;
   }
 }
 

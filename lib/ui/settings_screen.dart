@@ -19,6 +19,7 @@ import '../app/log_share.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/store_directory.dart';
+import '../app/tailscale.dart';
 import '../core/core.dart';
 import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
@@ -364,11 +365,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(autoPlayNextEpisodeProvider.notifier).set(value),
           ),
-          // The Tailscale entry (plan 175): Android and iOS,
-          // and the tile itself renders nothing while the
-          // Tailscale app is absent.
-          if (Platform.isAndroid || Platform.isIOS)
-            const TailscaleLaunchTile(),
+          // The Tailscale entry (plan 175): Android and iOS.
+          // Android hides it while the app is absent; iOS
+          // always shows it (see tailscaleLaunchTileVisible).
+          if (Platform.isAndroid || Platform.isIOS) const TailscaleLaunchTile(),
           // The Niconico Jikkyo overlay (plan 176): off by
           // default, switched here or from the player; the
           // detail screen carries the look, timing and
@@ -1107,26 +1107,47 @@ class EpgReservedStyleSetting extends ConsumerWidget {
 /// so the viewer can bring the VPN up before using a unit
 /// that sits on the tailnet, and tells the startup guard a
 /// launch happened, so returning to the app re-checks the
-/// unit and refreshes it. Renders nothing while the Tailscale
-/// app is not installed (or while that is still being
-/// determined): without the app there is nothing to open.
+/// unit and refreshes it. Android renders nothing while the
+/// Tailscale app is not installed (or while that is still
+/// being determined). iOS always renders it: the installed
+/// check there is `canOpenURL`, whose answer depends on the
+/// host app's query-scheme declarations and can read false in
+/// a sideload host even when Tailscale is present; the tap
+/// attempts the deep link and reports failure if it cannot
+/// open.
 class TailscaleLaunchTile extends ConsumerWidget {
-  const TailscaleLaunchTile({super.key});
+  const TailscaleLaunchTile({
+    super.key,
+    this.isAndroidOverride,
+    this.isIOSOverride,
+  });
+
+  final bool? isAndroidOverride;
+  final bool? isIOSOverride;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final installed = ref.watch(tailscaleInstalledProvider).value ?? false;
-    if (!installed) return const SizedBox.shrink();
+    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    final isIOS = isIOSOverride ?? Platform.isIOS;
+    if (!tailscaleLaunchTileVisible(
+      isAndroid: isAndroid,
+      isIOS: isIOS,
+      tailscaleInstalled: installed,
+    )) {
+      return const SizedBox.shrink();
+    }
     return ListTile(
       leading: const Icon(Icons.vpn_lock),
       title: const Text('Tailscale を開く'),
       subtitle: const Text('外出先から nasne につなぐときは、Tailscale の VPN をオンにします'),
       onTap: () async {
         final diag = ref.read(diagLogProvider);
-        final platform = Platform.isIOS ? 'ios' : 'android';
+        final platform = isIOS ? 'ios' : 'android';
         diag(
           DiagCategory.tailscale,
-          'tailscale launch start platform=$platform',
+          'tailscale launch start platform=$platform '
+          'installed=$installed',
         );
         final launched = await ref
             .read(tailscaleHelperProvider)

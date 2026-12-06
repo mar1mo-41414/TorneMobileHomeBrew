@@ -124,6 +124,7 @@ void main() {
       );
       final decoded = DebugSettings.decodeCategories(
         settings.encodeCategories(),
+        knownRaw: DebugSettings.encodeKnownCategories(),
       );
       expect(decoded, {DiagCategory.ake, DiagCategory.ui});
       // Null means the default: all categories.
@@ -131,6 +132,58 @@ void main() {
         DebugSettings.decodeCategories(null),
         DiagCategory.values.toSet(),
       );
+    });
+
+    test('new log switches default on for stored settings', () {
+      // Saved before antenna/tailscale existed: the old
+      // switches keep their stored state (epg off), the new
+      // ones are unset and default on.
+      final decoded = DebugSettings.decodeCategories('ake,ui');
+      expect(decoded, contains(DiagCategory.antenna));
+      expect(decoded, contains(DiagCategory.tailscale));
+      expect(decoded, isNot(contains(DiagCategory.epg)));
+    });
+
+    test('explicitly off new switches stay off once known', () {
+      final decoded = DebugSettings.decodeCategories(
+        'ake,ui',
+        knownRaw: DebugSettings.encodeKnownCategories(),
+      );
+      expect(decoded, {DiagCategory.ake, DiagCategory.ui});
+    });
+
+    test('notifier migrates new switches on, then respects off', () async {
+      final store = InMemoryKeyValueStore();
+      await store.write('debug_categories', 'ake,ui');
+      final container = ProviderContainer(
+        overrides: [keyValueStoreProvider.overrideWithValue(store)],
+      );
+      addTearDown(container.dispose);
+      container.read(debugSettingsProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      var loaded = container.read(debugSettingsProvider);
+      expect(loaded.categories, contains(DiagCategory.antenna));
+      expect(loaded.categories, contains(DiagCategory.tailscale));
+      expect(loaded.categories, isNot(contains(DiagCategory.epg)));
+      expect(
+        await store.read('debug_categories_known'),
+        DebugSettings.encodeKnownCategories(),
+      );
+
+      await container
+          .read(debugSettingsProvider.notifier)
+          .setCategory(DiagCategory.antenna, false);
+      final container2 = ProviderContainer(
+        overrides: [keyValueStoreProvider.overrideWithValue(store)],
+      );
+      addTearDown(container2.dispose);
+      container2.read(debugSettingsProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      loaded = container2.read(debugSettingsProvider);
+      expect(loaded.categories, isNot(contains(DiagCategory.antenna)));
+      expect(loaded.categories, contains(DiagCategory.tailscale));
     });
 
     test('the notifier persists master and categories', () async {

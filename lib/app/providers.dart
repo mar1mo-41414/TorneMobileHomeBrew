@@ -50,9 +50,10 @@ final tailscaleHelperProvider = Provider<TailscaleHelper>(
 );
 
 /// Whether the Tailscale app is installed (plan 175). The
-/// settings screen shows its Tailscale entry on this, and the
-/// Android startup guard reads it to decide whether it can
-/// apply at all.
+/// Android settings entry and startup guard read it; iOS
+/// shows its entry regardless because this answer can be a
+/// false negative in a sideload host (see
+/// tailscaleLaunchTileVisible), and logs it on launch.
 final tailscaleInstalledProvider = FutureProvider<bool>((ref) async {
   final helper = ref.watch(tailscaleHelperProvider);
   if (!helper.isAndroid && !helper.isIOS) return false;
@@ -780,6 +781,7 @@ final storeDirectoryProvider = Provider<Directory?>((ref) => null);
 class DebugSettingsNotifier extends Notifier<DebugSettings> {
   static const _masterKey = 'debug_mode_enabled';
   static const _categoriesKey = 'debug_categories';
+  static const _knownCategoriesKey = 'debug_categories_known';
 
   @override
   DebugSettings build() {
@@ -787,10 +789,24 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
     Future.microtask(() async {
       final master = await store.read(_masterKey);
       final categories = await store.read(_categoriesKey);
+      final knownCategories = await store.read(_knownCategoriesKey);
       state = DebugSettings(
         master: master == 'true',
-        categories: DebugSettings.decodeCategories(categories),
+        categories: DebugSettings.decodeCategories(
+          categories,
+          knownRaw: knownCategories,
+        ),
       );
+      // Persist the migration: newly added switches have just
+      // defaulted on, and recording them as known from here
+      // makes a later explicit off stick.
+      if (knownCategories != DebugSettings.encodeKnownCategories()) {
+        await store.write(_categoriesKey, state.encodeCategories());
+        await store.write(
+          _knownCategoriesKey,
+          DebugSettings.encodeKnownCategories(),
+        );
+      }
     });
     return const DebugSettings();
   }
@@ -808,9 +824,12 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
       next.remove(category);
     }
     state = state.copyWith(categories: next);
-    await ref
-        .read(keyValueStoreProvider)
-        .write(_categoriesKey, state.encodeCategories());
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(_categoriesKey, state.encodeCategories());
+    await store.write(
+      _knownCategoriesKey,
+      DebugSettings.encodeKnownCategories(),
+    );
   }
 }
 
