@@ -7,8 +7,8 @@
 /// it is widest. The grid now builds only the columns
 /// and the time window near the viewport (plus a small
 /// overscan), while the scroll extents stay the full
-/// day's, so the free pan, the pinch zoom anchoring and
-/// the column snap keep working on the same geometry.
+/// day's, so the free pan and the pinch zoom anchoring
+/// keep working on the same geometry.
 ///
 /// Cell placement is O(1) per tile (column index times
 /// the column width, start offset times px-per-minute)

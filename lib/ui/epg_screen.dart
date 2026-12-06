@@ -47,78 +47,6 @@ import 'widgets.dart';
 const double _rulerWidth = 40;
 const double _headerHeight = 54;
 
-/// Scroll physics that always settles with the grid aligned to a
-/// channel-column boundary. Without it the horizontal scroll can
-/// rest a few pixels into a column, leaving the leftmost visible
-/// column clipped by the viewport edge (its start-time labels lose
-/// their first glyph, plan 22).
-class _ChannelSnapPhysics extends ScrollPhysics {
-  const _ChannelSnapPhysics({super.parent, required this.channelWidth});
-
-  /// The channel column's width at the current zoom
-  /// scale (epg_zoom.dart): the boundary the scroll
-  /// settles on.
-  final double channelWidth;
-
-  @override
-  _ChannelSnapPhysics applyTo(ScrollPhysics? ancestor) => _ChannelSnapPhysics(
-    parent: buildParent(ancestor),
-    channelWidth: channelWidth,
-  );
-
-  @override
-  Simulation? createBallisticSimulation(
-    ScrollMetrics position,
-    double velocity,
-  ) {
-    if ((velocity <= 0.0 && position.pixels <= position.minScrollExtent) ||
-        (velocity >= 0.0 && position.pixels >= position.maxScrollExtent)) {
-      return super.createBallisticSimulation(position, velocity);
-    }
-    final tolerance = toleranceFor(position);
-    final double nearest =
-        ((position.pixels / channelWidth).round() * channelWidth).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        );
-    if (velocity.abs() < tolerance.velocity &&
-        (position.pixels - nearest).abs() < tolerance.distance) {
-      // Already at rest on a boundary: defer to the parent physics,
-      // whose simulation is null in this state, so the position goes
-      // idle. Returning another spring simulation here would loop
-      // forever: BallisticScrollActivity re-enters goBallistic(0) when
-      // its simulation completes, so a degenerate start == end spring
-      // is recreated endlessly, the position never goes idle, and
-      // pointer input to the grid stops being delivered (plan 23).
-      return super.createBallisticSimulation(position, velocity);
-    }
-    if (velocity.abs() < tolerance.velocity) {
-      // Slow or finished drag: settle to the nearest boundary.
-      return ScrollSpringSimulation(
-        spring,
-        position.pixels,
-        nearest,
-        velocity,
-        tolerance: tolerance,
-      );
-    }
-    // Fling: continue to the next boundary in the fling direction.
-    final double target = velocity > 0
-        ? (position.pixels / channelWidth).ceil() * channelWidth
-        : (position.pixels / channelWidth).floor() * channelWidth;
-    if (target == position.pixels) {
-      return super.createBallisticSimulation(position, velocity);
-    }
-    return ScrollSpringSimulation(
-      spring,
-      position.pixels,
-      target.clamp(position.minScrollExtent, position.maxScrollExtent),
-      velocity,
-      tolerance: tolerance,
-    );
-  }
-}
-
 /// Scroll behaviour for the programme guide: on top of the
 /// default drag devices, a pressed mouse button also drags, so
 /// desktop users can pull scrollable parts of this screen
@@ -184,7 +112,6 @@ class _GuideGridScroll extends StatefulWidget {
     required this.gridController,
     required this.bodyController,
     required this.zoomScale,
-    required this.channelWidth,
     required this.onZoomUpdate,
     required this.child,
   });
@@ -195,11 +122,8 @@ class _GuideGridScroll extends StatefulWidget {
   /// Vertical (time axis) scroll of the day grid.
   final ScrollController bodyController;
 
-  /// The pinch zoom's current scale (epg_zoom.dart), and
-  /// the channel column's width at it (the snap physics'
-  /// boundary).
+  /// The pinch zoom's current scale (epg_zoom.dart).
   final double zoomScale;
-  final double channelWidth;
 
   /// Reports a zoom change from a pinch (two pointers, or
   /// a trackpad's scale signal): the new scale, and the
@@ -425,7 +349,7 @@ class _GuideGridScrollState extends State<_GuideGridScroll> {
           child: SingleChildScrollView(
             controller: widget.gridController,
             scrollDirection: Axis.horizontal,
-            physics: _ChannelSnapPhysics(channelWidth: widget.channelWidth),
+            physics: const ClampingScrollPhysics(),
             child: widget.child,
           ),
         ),
@@ -459,6 +383,21 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   double _zoomScale = 1.0;
   bool _zoomBadgeVisible = false;
   Timer? _zoomBadgeTimer;
+
+  /// One pending zoom-anchor correction. A pinch can report
+  /// several scale updates before the next frame; queueing a
+  /// post-frame jump for each one makes later corrections read
+  /// offsets already moved by earlier ones and compound. The
+  /// first update in a frame captures the base scale/offsets,
+  /// later updates only replace the target scale/focal point,
+  /// and one correction runs after layout.
+  bool _zoomAnchorScheduled = false;
+  double _pendingZoomBaseScale = 1.0;
+  double _pendingZoomScale = 1.0;
+  Offset _pendingZoomBaseFocal = Offset.zero;
+  Offset _pendingZoomFocal = Offset.zero;
+  double _pendingZoomBaseGridOffset = 0;
+  double _pendingZoomBaseBodyOffset = 0;
 
   @override
   void initState() {
@@ -494,36 +433,50 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   /// height corrected by the channel header that sits
   /// above the day grid inside the scrollable area.
   void _handleZoomUpdate(double scale, Offset focal) {
-    if (scale == _zoomScale) return;
-    final oldMetrics = computeEpgZoomMetrics(_zoomScale);
-    final newMetrics = computeEpgZoomMetrics(scale);
-    setState(() => _zoomScale = scale);
+    if (scale == _zoomScale && !_zoomAnchorScheduled) return;
+    if (!_zoomAnchorScheduled) {
+      _pendingZoomBaseScale = _zoomScale;
+      _pendingZoomBaseFocal = focal;
+      _pendingZoomBaseGridOffset =
+          _gridController.hasClients ? _gridController.offset : 0;
+      _pendingZoomBaseBodyOffset =
+          _bodyController.hasClients ? _bodyController.offset : 0;
+      _zoomAnchorScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _zoomAnchorScheduled = false;
+        if (!mounted) return;
+        final oldMetrics = computeEpgZoomMetrics(_pendingZoomBaseScale);
+        final newMetrics = computeEpgZoomMetrics(_pendingZoomScale);
+        if (_gridController.hasClients) {
+          _gridController.jumpTo(
+            computeZoomAnchoredOffset(
+              currentOffset: _pendingZoomBaseGridOffset,
+              focalCoord: _pendingZoomFocal.dx,
+              focalCoordAtStart: _pendingZoomBaseFocal.dx,
+              oldUnit: oldMetrics.channelWidth,
+              newUnit: newMetrics.channelWidth,
+              maxScrollExtent: _gridController.position.maxScrollExtent,
+            ),
+          );
+        }
+        if (_bodyController.hasClients) {
+          _bodyController.jumpTo(
+            computeZoomAnchoredOffset(
+              currentOffset: _pendingZoomBaseBodyOffset,
+              focalCoord: _pendingZoomFocal.dy - _headerHeight,
+              focalCoordAtStart: _pendingZoomBaseFocal.dy - _headerHeight,
+              oldUnit: oldMetrics.pxPerMinute,
+              newUnit: newMetrics.pxPerMinute,
+              maxScrollExtent: _bodyController.position.maxScrollExtent,
+            ),
+          );
+        }
+      });
+    }
+    _pendingZoomScale = scale;
+    _pendingZoomFocal = focal;
+    if (scale != _zoomScale) setState(() => _zoomScale = scale);
     _showZoomBadge();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_gridController.hasClients) {
-        _gridController.jumpTo(
-          computeZoomAnchoredOffset(
-            currentOffset: _gridController.offset,
-            focalCoord: focal.dx,
-            oldUnit: oldMetrics.channelWidth,
-            newUnit: newMetrics.channelWidth,
-            maxScrollExtent: _gridController.position.maxScrollExtent,
-          ),
-        );
-      }
-      if (_bodyController.hasClients) {
-        _bodyController.jumpTo(
-          computeZoomAnchoredOffset(
-            currentOffset: _bodyController.offset,
-            focalCoord: focal.dy - _headerHeight,
-            oldUnit: oldMetrics.pxPerMinute,
-            newUnit: newMetrics.pxPerMinute,
-            maxScrollExtent: _bodyController.position.maxScrollExtent,
-          ),
-        );
-      }
-    });
   }
 
   void _showZoomBadge() {
@@ -930,7 +883,6 @@ class _GuideViewState extends State<_GuideView> {
                     gridController: gridController,
                     bodyController: bodyController,
                     zoomScale: zoomScale,
-                    channelWidth: metrics.channelWidth,
                     onZoomUpdate: onZoomUpdate,
                     child: SizedBox(
                       width: metrics.channelWidth * guide.services.length,

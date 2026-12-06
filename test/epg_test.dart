@@ -697,7 +697,7 @@ void main() {
       expect(find.text('長い番組'), findsOneWidget);
     });
 
-    testWidgets('horizontal scrolling settles on a column boundary',
+    testWidgets('horizontal scrolling rests at a free position',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -757,7 +757,7 @@ void main() {
       expect(scv, findsOneWidget);
       await tester.timedDrag(
           scv, const Offset(-260, 0), const Duration(milliseconds: 500));
-      // Let the snap spring run to rest (bounded pumps instead of
+      // Let the fling run to rest (bounded pumps instead of
       // pumpAndSettle, whose fake-time timeout interacts badly
       // with the timed drag's clock).
       for (var i = 0; i < 30; i++) {
@@ -767,15 +767,12 @@ void main() {
           of: scv,
           matching: find.byWidgetPredicate((w) =>
               w is Scrollable && w.axisDirection == AxisDirection.right)));
-      // The grid must come to rest exactly on a column boundary,
-      // never mid-column (plan 22): the scroll moved, and the
-      // settled offset is a whole number of columns.
+      // The grid rests at a free position: no channel-boundary
+      // snap pulls it to a whole number of columns.
       final pixels = scrollable.position.pixels;
       expect(pixels, greaterThan(0));
-      expect(pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
-      // And the position must go idle: a snap simulation that is
-      // re-created on completion loops forever and blocks all
-      // further pointer input to the grid (plan 23).
+      expect(pixels % 172, isNot(anyOf(closeTo(0, 1.0), closeTo(172, 1.0))));
+      // And the position must go idle.
       expect(scrollable.position.activity, isA<IdleScrollActivity>());
     });
 
@@ -853,8 +850,7 @@ void main() {
     });
 
     testWidgets(
-        'mouse drag scrolls the grid horizontally and settles on a '
-        'column boundary', (tester) async {
+        'mouse drag scrolls the grid horizontally to a free position', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -925,7 +921,7 @@ void main() {
         await tester.pump();
       }
       await gesture.up();
-      // Let the snap spring run to rest (bounded pumps, as in the
+      // Let the drag run to rest (bounded pumps, as in the
       // touch version of this test above).
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
@@ -936,7 +932,7 @@ void main() {
               w is Scrollable && w.axisDirection == AxisDirection.right)));
       final pixels = scrollable.position.pixels;
       expect(pixels, greaterThan(0));
-      expect(pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      expect(pixels % 172, isNot(anyOf(closeTo(0, 1.0), closeTo(172, 1.0))));
       expect(scrollable.position.activity, isA<IdleScrollActivity>());
     });
 
@@ -1034,9 +1030,12 @@ void main() {
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      // The channel axis still settles on a column boundary and
-      // both positions come fully to rest.
-      expect(hPos.pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      // The channel axis rests at a free position and both
+      // positions come fully to rest.
+      expect(
+        hPos.pixels % 172,
+        isNot(anyOf(closeTo(0, 1.0), closeTo(172, 1.0))),
+      );
       expect(hPos.activity, isA<IdleScrollActivity>());
       expect(vPos.activity, isA<IdleScrollActivity>());
 
@@ -1055,7 +1054,10 @@ void main() {
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(hPos.pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
+      expect(
+        hPos.pixels % 172,
+        isNot(anyOf(closeTo(0, 1.0), closeTo(172, 1.0))),
+      );
       expect(hPos.activity, isA<IdleScrollActivity>());
       expect(vPos.activity, isA<IdleScrollActivity>());
     });
@@ -1198,11 +1200,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(hPos.pixels, greaterThan(0));
-      expect(hPos.pixels % 172, anyOf(closeTo(0, 1.0), closeTo(172, 1.0)));
-      // The snap must come fully to rest (plan 23: a snap physics
-      // that keeps re-creating its ballistic simulation leaves the
-      // position scrolling forever and the grid stops accepting
-      // drags and taps).
+      expect(
+        hPos.pixels % 172,
+        isNot(anyOf(closeTo(0, 1.0), closeTo(172, 1.0))),
+      );
+      // The free fling must come fully to rest.
       expect(hPos.activity, isA<IdleScrollActivity>());
 
       // 2) Tiles still respond to taps (event detail dialog),
