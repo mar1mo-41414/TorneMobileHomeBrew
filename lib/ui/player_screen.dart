@@ -234,6 +234,7 @@ import 'player_cache_policy.dart';
 import 'player_click_osd.dart';
 import 'player_chapter_policy.dart';
 import 'player_error_policy.dart';
+import 'player_deinterlace_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'player_live_timeshift_policy.dart';
 import 'player_mini_guide.dart';
@@ -512,6 +513,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// [_open] sets cannot disagree. A settings change applies
   /// from the next playback, like the buffer choice.
   late final VideoHwdecMode _hwdecMode;
+
+  /// The viewer's deinterlace mode in force for this screen
+  /// (plan 187; see player_deinterlace_policy.dart), snapshotted
+  /// in [initState] beside [_hwdecMode] for the same reason:
+  /// the property [_open] sets must match what the settings
+  /// said when the screen opened.
+  late final DeinterlaceMode _deinterlaceMode;
 
   /// Whether this screen runs on the TV variant, snapshotted
   /// in [initState] (the variant is chosen once at startup).
@@ -1017,6 +1025,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       unawaited(_kickLegacyMpvAfterInit());
     }
     _hwdecMode = ref.read(videoHwdecModeProvider);
+    _deinterlaceMode = ref.read(deinterlaceModeProvider);
     _videoController = videoControllerHardwareAcceleration(_hwdecMode)
         ? VideoController(_player)
         : VideoController(
@@ -2923,6 +2932,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  /// Records the deinterlace state mpv settled on for this
+  /// start (plan 187): the property in force, the effective
+  /// filter chain, the decoder actually in use and the video
+  /// codec. Together these show whether the filter engaged —
+  /// in particular whether a hardware decoder's frames ever
+  /// reached it. Best-effort, like [_logDecodeStatus]: a
+  /// failed read is logged and dropped.
+  Future<void> _logDeinterlaceStatus() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final deinterlace = await platform.getProperty('deinterlace');
+      final vf = await platform.getProperty('vf');
+      final hwdecCurrent = await platform.getProperty('hwdec-current');
+      final videoCodec = await platform.getProperty('video-codec');
+      final vfFps = await platform.getProperty('estimated-vf-fps');
+      _diag(
+        DiagCategory.deinterlace,
+        'deinterlace: status: deinterlace=$deinterlace vf=$vf '
+        'hwdec-current=$hwdecCurrent video-codec=$videoCodec '
+        'estimated-vf-fps=$vfFps',
+      );
+    } catch (e) {
+      _diag(DiagCategory.deinterlace, 'deinterlace: status read failed: $e');
+    }
+  }
+
   Future<void> _open() async {
     _opening = true;
     // Each open is a fresh start for the live AAC recovery
@@ -2999,6 +3035,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           '${hwdecCodecs != null ? '; hwdec-codecs=$hwdecCodecs' : ''}'
           '${hwdec != null ? '; hwdec=$hwdec' : ''}',
         );
+        // The viewer's deinterlace mode (plan 187; see
+        // player_deinterlace_policy.dart): set before open,
+        // for every mode — including off — so the value in
+        // force never depends on a previous playback in this
+        // process. mpv inserts its deinterlacing filter (or
+        // lets the video output deinterlace) per this
+        // property; no filter chain is built by hand.
+        final deinterlaceProperty = deinterlacePropertyFor(_deinterlaceMode);
+        await platform.setProperty('deinterlace', deinterlaceProperty);
+        _diag(
+          DiagCategory.deinterlace,
+          'deinterlace: mode=${_deinterlaceMode.name}; '
+          'property deinterlace=$deinterlaceProperty; '
+          'hwdec mode=${_hwdecMode.name}',
+        );
         // mpv's cache follows the playback kind (plans 54
         // and 80; see player_cache_policy). Live keeps it
         // off: with the demuxer cache on, an audio track
@@ -3073,6 +3124,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _diag(DiagCategory.playback, 'player: open completed');
       _ring('open', {'live': widget.live, 'startSec': start?.inSeconds ?? 0});
       await _logDecodeStatus();
+      await _logDeinterlaceStatus();
       await _applySubtitleSelection();
       _opening = false;
     } catch (e) {

@@ -15,6 +15,7 @@ import '../core/core.dart';
 import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
+import '../ui/player_deinterlace_policy.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
 import 'background_session_notifier.dart';
@@ -446,6 +447,37 @@ class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
 final videoHwdecModeProvider =
     NotifierProvider<VideoHwdecModeNotifier, VideoHwdecMode>(
       VideoHwdecModeNotifier.new,
+    );
+
+/// The viewer's deinterlace mode (plan 187): whether mpv
+/// removes the comb artifacts of interlaced video (see
+/// ui/player_deinterlace_policy.dart for the modes and the
+/// property each one sets). The state is a DeinterlaceMode;
+/// auto — nothing stored — is the default. The player screen
+/// snapshots the value as it opens, so a change applies from
+/// the next playback.
+class DeinterlaceModeNotifier extends Notifier<DeinterlaceMode> {
+  static const _key = 'deinterlace_mode';
+
+  @override
+  DeinterlaceMode build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      state = parseDeinterlaceMode(value);
+    });
+    return DeinterlaceMode.auto;
+  }
+
+  Future<void> set(DeinterlaceMode mode) async {
+    state = mode;
+    await ref.read(keyValueStoreProvider).write(_key, mode.name);
+  }
+}
+
+final deinterlaceModeProvider =
+    NotifierProvider<DeinterlaceModeNotifier, DeinterlaceMode>(
+      DeinterlaceModeNotifier.new,
     );
 
 /// Persisted player volume (0-100). Slider and gesture updates

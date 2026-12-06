@@ -46,6 +46,10 @@ enum DiagCategory {
 
   /// All-channel mini guide loading in the live player.
   miniGuide,
+
+  /// Deinterlace mode application and the filter state mpv
+  /// settled on (plan 187).
+  deinterlace,
 }
 
 /// A category-filtered diagnostics sink handle.

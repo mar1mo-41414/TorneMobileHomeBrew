@@ -130,6 +130,19 @@ void main() {
       );
     });
 
+    test('deinterlace has its own log switch, default on', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.deinterlace),
+      );
+      expect(diagCategoryLabel(DiagCategory.deinterlace), 'インターレース解除');
+      // Stored before the switch existed: unset, so on.
+      expect(
+        DebugSettings.decodeCategories('ake,ui'),
+        contains(DiagCategory.deinterlace),
+      );
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

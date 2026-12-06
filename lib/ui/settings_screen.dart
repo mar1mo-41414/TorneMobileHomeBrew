@@ -32,6 +32,7 @@ import 'format.dart';
 import 'jikkyo_settings_screen.dart';
 import 'nasne_speed_test_screen.dart';
 import 'nasuka_speech_policy.dart';
+import 'player_deinterlace_policy.dart';
 import 'player_hwdec_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -330,6 +331,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // hardware's, and the desktop builds are out of
           // scope (see player_hwdec_policy.dart).
           if (Platform.isAndroid) const VideoHwdecSetting(),
+          // The deinterlace mode (plan 187): interlaced
+          // original-quality video is played on every
+          // platform, so — unlike the decode mode above —
+          // this one is not Android-gated.
+          const DeinterlaceSetting(),
           // The antenna level screen (adopted from
           // nullpon19's fork): measures the selected
           // nasne's reception per physical channel.
@@ -969,6 +975,95 @@ class VideoHwdecSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(videoHwdecModeProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The deinterlace mode choice (plan 187): whether mpv
+/// removes the comb artifacts of interlaced video (see
+/// player_deinterlace_policy.dart for the modes and why the
+/// mpv `deinterlace` property drives them). Shown on every
+/// platform — unlike the decode mode above, the interlaced
+/// content this answers (original-quality terrestrial / BS)
+/// is played everywhere. The tile shows the mode in force;
+/// tapping opens the picker dialog.
+class DeinterlaceSetting extends ConsumerWidget {
+  const DeinterlaceSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(deinterlaceModeProvider);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('インターレース解除', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(mode.shortLabel),
+            subtitle: Text(mode.description),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _pickMode(context, ref, mode),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '地デジ / BS の元画質 (DR) などインターレース映像で動きの速い場面に'
+            '出る横縞を抑えます。次の再生から反映されます。'
+            '「自動」で効かない映像では「常時オン」を試してください。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickMode(
+    BuildContext context,
+    WidgetRef ref,
+    DeinterlaceMode current,
+  ) async {
+    final picked = await showDialog<DeinterlaceMode>(
+      context: context,
+      builder: (context) {
+        // TV: the mode in force takes focus as the dialog
+        // opens (plan 134), as in the decode-mode picker.
+        final tv = isTvVariant(context);
+        return AlertDialog(
+          title: const Text('インターレース解除'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: DeinterlaceMode.values.length,
+              itemBuilder: (context, index) {
+                final mode = DeinterlaceMode.values[index];
+                return ListTile(
+                  autofocus: tv && mode == current,
+                  leading: Icon(
+                    mode == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(mode.shortLabel),
+                  subtitle: Text(mode.description),
+                  onTap: () => Navigator.pop(context, mode),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(deinterlaceModeProvider.notifier).set(picked);
     }
   }
 }
