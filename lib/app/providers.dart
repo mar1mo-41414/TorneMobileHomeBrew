@@ -999,7 +999,11 @@ DeviceServices assembleDeviceServices(
     pvrControlUrl: pvr,
   );
   return DeviceServices(
-    deviceInfo: WebApiDeviceInfoService(plain),
+    // DeviceInfo also carries the antenna measurement
+    // Start/Stop POSTs, which require X-DTVToken; the
+    // tokenless transport made those fail client-side
+    // before any request was sent.
+    deviceInfo: WebApiDeviceInfoService(authed),
     settings: WebApiSettingsService(authed),
     schedules: SoapScheduleService(soap: soap, controlUrl: xsrs),
     titles: catalog,
@@ -1256,53 +1260,161 @@ final appIconSwitcherProvider = Provider<AppIconSwitcher>(
 );
 
 /// The launcher icon selected in the settings screen
-/// (plan 173), persisted like the Nasuka suffix. The platform
-/// side keeps its own state (the enabled activity-alias on
-/// Android, the alternate icon on iOS) across restarts, so
-/// this provider only records the choice and drives changes;
-/// nothing re-applies it at startup.
+/// (plan 173), persisted like the Nasuka suffix.
+///
+/// The recorded choice is confirmed only after the platform
+/// accepts a switch. Saving first left a false record behind
+/// when Android ended the process during the activity-alias
+/// change: the settings screen showed the new choice while
+/// the launcher kept the old icon. On Android, startup also
+/// reads the effectively enabled aliases and repairs a
+/// mismatch against the stored choice (or the default when
+/// nothing is stored), including a switch interrupted
+/// halfway.
 class AppIconChoiceNotifier extends Notifier<AppIconChoice> {
   static const storageKey = 'app_icon_choice';
-  bool _dirty = false;
+
+  Future<void> _queue = Future<void>.value();
+  Object? _restoreStore;
+
+  DiagLog get _diag => ref.read(diagLogProvider);
+
+  Future<T> _enqueue<T>(Future<T> Function() operation) {
+    final result = _queue.then((_) => operation());
+    _queue = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
 
   @override
   AppIconChoice build() {
-    _dirty = false;
     final store = ref.watch(keyValueStoreProvider);
-    Future.microtask(() async {
-      final raw = await store.read(storageKey);
-      // A set() that landed before this restore must not be
-      // overwritten by the value it replaced.
-      if (!ref.mounted || _dirty) return;
-      state = AppIconChoice.fromId(raw);
-    });
+    if (!identical(_restoreStore, store)) {
+      _restoreStore = store;
+      unawaited(_enqueue(() => _restoreAndReconcile(store)));
+    }
     return AppIconChoice.newIcon;
   }
 
-  /// Persists [choice] and applies it through the platform
-  /// switch; returns whether the platform took it (false on
+  Future<void> _restoreAndReconcile(KeyValueStore store) async {
+    final raw = await store.read(storageKey);
+    if (!ref.mounted) return;
+    final stored = AppIconChoice.fromId(raw);
+    final switcher = ref.read(appIconSwitcherProvider);
+    if (!switcher.supportsStartupReconcile) {
+      state = stored;
+      return;
+    }
+
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: stored=${stored.id} '
+      'raw=${raw == null ? 'absent' : 'present'}',
+    );
+    final platform = await switcher.currentState();
+    if (!ref.mounted) return;
+    if (platform == null) {
+      state = stored;
+      _diag(
+        DiagCategory.ui,
+        'app icon reconcile: platform state unknown; '
+        'keeping stored=${stored.id}',
+      );
+      return;
+    }
+
+    final enabled = platform.enabledChoices;
+    final enabledText = enabled.isEmpty
+        ? 'none'
+        : enabled.map((choice) => choice.id).join(',');
+    if (platform.isExactly(stored)) {
+      state = stored;
+      _diag(DiagCategory.ui, 'app icon reconcile: ok enabled=$enabledText');
+      return;
+    }
+
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: mismatch enabled=$enabledText '
+      'stored=${stored.id}; repairing',
+    );
+    final repaired = await switcher.apply(stored);
+    if (!ref.mounted) return;
+    if (repaired) {
+      state = stored;
+      await store.write(storageKey, stored.id);
+      _diag(DiagCategory.ui, 'app icon reconcile: repaired to ${stored.id}');
+      return;
+    }
+
+    if (enabled.length == 1) {
+      final actual = enabled.single;
+      state = actual;
+      await store.write(storageKey, actual.id);
+      _diag(
+        DiagCategory.ui,
+        'app icon reconcile: repair failed; synced to '
+        'actual=${actual.id}',
+      );
+      return;
+    }
+
+    state = stored;
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: repair failed with '
+      'enabled=$enabledText; keeping stored=${stored.id}',
+    );
+  }
+
+  /// Applies [choice] through the platform switch and, only
+  /// after the platform accepts it, confirms it in state and
+  /// storage. Returns whether the platform took it (false on
   /// the desktop platforms, which have no switch to take it).
   ///
   /// When the platform has a switch but refuses the change —
   /// the alternate-icon call can be rejected, e.g. under
-  /// LiveContainer (plan 181) — the recorded choice rolls back
-  /// to the one in force before the attempt, so the settings
-  /// screen keeps showing the icon actually in use. On a
-  /// platform with no switch nothing can fail: the choice is
-  /// recorded as before.
-  Future<bool> set(AppIconChoice choice) async {
-    _dirty = true;
-    final previous = state;
-    state = choice;
-    final store = ref.read(keyValueStoreProvider);
-    await store.write(storageKey, choice.id);
-    final switcher = ref.read(appIconSwitcherProvider);
-    final applied = await switcher.apply(choice);
-    if (!applied && switcher.isSupported) {
+  /// LiveContainer (plan 181) — the previous choice stays in
+  /// force. On a platform with no switch nothing can fail:
+  /// the choice is recorded as before.
+  Future<bool> set(AppIconChoice choice) {
+    return _enqueue(() async {
+      final previous = state;
+      final store = ref.read(keyValueStoreProvider);
+      final switcher = ref.read(appIconSwitcherProvider);
+      _diag(
+        DiagCategory.ui,
+        'app icon switch: start ${previous.id} -> ${choice.id} '
+        'supported=${switcher.isSupported}',
+      );
+      if (!switcher.isSupported) {
+        state = choice;
+        await store.write(storageKey, choice.id);
+        _diag(
+          DiagCategory.ui,
+          'app icon switch: recorded ${choice.id} on an '
+          'unsupported platform',
+        );
+        return false;
+      }
+
+      final applied = await switcher.apply(choice);
+      if (!ref.mounted) return applied;
+      if (applied) {
+        state = choice;
+        await store.write(storageKey, choice.id);
+        _diag(DiagCategory.ui, 'app icon switch: success ${choice.id}');
+        return true;
+      }
+
       state = previous;
       await store.write(storageKey, previous.id);
-    }
-    return applied;
+      _diag(
+        DiagCategory.ui,
+        'app icon switch: failed ${choice.id}; '
+        'keeping ${previous.id}',
+      );
+      return false;
+    });
   }
 }
 

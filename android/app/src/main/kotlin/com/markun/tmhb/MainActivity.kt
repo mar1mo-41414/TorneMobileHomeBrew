@@ -171,6 +171,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setIcon" -> result.success(setLauncherIcon(call.arguments as? String))
+                    "getIconState" -> result.success(launcherIconState())
                     else -> result.notImplemented()
                 }
             }
@@ -819,25 +820,57 @@ class MainActivity : FlutterActivity() {
     /// other two, so the launcher shows the selected icon. The
     /// aliases are declared in the manifest; DONT_KILL_APP
     /// keeps the running process alive across the switch.
+    ///
+    /// The target is enabled before the others are disabled,
+    /// so an interrupted switch cannot leave the app with no
+    /// launcher entry. Failures are reported as false instead
+    /// of escaping the method channel, and the result is
+    /// verified against the effective component state.
+    private fun launcherIconAliases(): Map<String, String> = mapOf(
+        "new" to "com.markun.tmhb.IconNew",
+        "illustration" to "com.markun.tmhb.IconIllustration",
+        "legacy" to "com.markun.tmhb.IconLegacy",
+    )
+
+    /// The effectively enabled launcher icon ids. A component
+    /// in the DEFAULT state follows the manifest, where only
+    /// IconNew is enabled; retained state from an update can
+    /// therefore differ from the manifest defaults.
+    private fun launcherIconState(): List<String> {
+        return launcherIconAliases().entries.mapNotNull { (id, className) ->
+            val setting = packageManager.getComponentEnabledSetting(
+                ComponentName(packageName, className)
+            )
+            val enabled = when (setting) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> id == "new"
+                else -> false
+            }
+            if (enabled) id else null
+        }
+    }
+
     private fun setLauncherIcon(iconId: String?): Boolean {
-        val aliases = mapOf(
-            "new" to "com.markun.tmhb.IconNew",
-            "illustration" to "com.markun.tmhb.IconIllustration",
-            "legacy" to "com.markun.tmhb.IconLegacy",
-        )
+        val aliases = launcherIconAliases()
         val target = aliases[iconId] ?: return false
-        for ((_, className) in aliases) {
+        return try {
             packageManager.setComponentEnabledSetting(
-                ComponentName(packageName, className),
-                if (className == target) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                },
+                ComponentName(packageName, target),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP,
             )
+            for ((_, className) in aliases) {
+                if (className == target) continue
+                packageManager.setComponentEnabledSetting(
+                    ComponentName(packageName, className),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            launcherIconState() == listOf(iconId)
+        } catch (_: Exception) {
+            false
         }
-        return true
     }
 
 
