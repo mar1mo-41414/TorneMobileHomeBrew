@@ -12,7 +12,9 @@
 /// contributes nothing yet; the other band's hits are
 /// shown. The search runs over the full dataset, including
 /// subchannels the guide grid may be set to hide — finding
-/// a programme is the point of searching for it.
+/// a programme is the point of searching for it. Programmes
+/// that have already ended are excluded, while programmes
+/// currently on air remain in the results.
 ///
 /// Plan 98: the search runs over an [EpgSearchIndex] built
 /// once per dataset (see epg_search.dart), and keystrokes
@@ -121,7 +123,11 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
     final genre = genreValues.contains(_genreLevel1) ? _genreLevel1 : null;
     final searched = _appliedQuery.trim().isNotEmpty || genre != null;
     final hits = searched
-        ? index.search(query: _appliedQuery, genreLevel1: genre)
+        ? index.search(
+            now: DateTime.now(),
+            query: _appliedQuery,
+            genreLevel1: genre,
+          )
         : const <EpgSearchHit>[];
 
     return Scaffold(

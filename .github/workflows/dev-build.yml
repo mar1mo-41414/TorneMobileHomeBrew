@@ -1,7 +1,7 @@
 name: dev-build
 
 # 開発版 (テスト用) ビルド。
-# main への push と手動実行 (workflow_dispatch) で走り、成果物は Actions の
+# main / dev への push と手動実行 (workflow_dispatch) で走り、成果物は Actions の
 # artifact に加えて、ローリングな prerelease (タグ dev) にも載せる。
 # 利用者は Actions 画面を開かずに Releases の「開発版 (dev)」から取得できる。
 # 資産名は TorneMobileHomeBrew-dev.apk / TorneMobileHomeBrew-dev.ipa で固定し、
@@ -9,7 +9,7 @@ name: dev-build
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
