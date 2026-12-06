@@ -176,6 +176,14 @@ final class ExternalBrowserHub {
       name: "com.markun.tmhb/external_browser", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
       switch call.method {
+      case "canOpenUrl":
+        guard let urlString = call.arguments as? String,
+          let url = URL(string: urlString)
+        else {
+          result(false)
+          return
+        }
+        result(UIApplication.shared.canOpenURL(url))
       case "openUrl":
         guard let urlString = call.arguments as? String,
           let url = URL(string: urlString)

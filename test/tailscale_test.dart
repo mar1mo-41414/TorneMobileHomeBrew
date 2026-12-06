@@ -168,6 +168,25 @@ void main() {
       ]);
     });
 
+    test('iOS checks and opens the Tailscale deep link', () async {
+      final seen = <(String, String)>[];
+      final helper = TailscaleHelper(
+        isAndroidOverride: false,
+        isIOSOverride: true,
+        channelCall: (_) async => throw StateError('Android channel used'),
+        urlChannelCall: (method, url) async {
+          seen.add((method, url));
+          return true;
+        },
+      );
+      expect(await helper.isTailscaleInstalled(), isTrue);
+      expect(await helper.launchTailscale(), isTrue);
+      expect(seen, [
+        ('canOpenUrl', 'tailscale://navigate/main/devices'),
+        ('openUrl', 'tailscale://navigate/main/devices'),
+      ]);
+    });
+
     test('a missing channel or a platform error reads as false', () async {
       final missing = TailscaleHelper(
         isAndroidOverride: true,

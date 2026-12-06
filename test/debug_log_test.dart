@@ -109,6 +109,14 @@ void main() {
       expect(diagCategoryLabel(DiagCategory.antenna), 'アンテナ測定');
     });
 
+    test('Tailscale launch has its own log switch', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.tailscale),
+      );
+      expect(diagCategoryLabel(DiagCategory.tailscale), 'Tailscale');
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

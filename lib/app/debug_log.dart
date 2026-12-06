@@ -33,6 +33,7 @@ class DebugSettings {
       DiagCategory.discovery,
       DiagCategory.ui,
       DiagCategory.antenna,
+      DiagCategory.tailscale,
     },
   });
 
@@ -71,6 +72,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.discovery => '機器の発見',
   DiagCategory.ui => 'UI',
   DiagCategory.antenna => 'アンテナ測定',
+  DiagCategory.tailscale => 'Tailscale',
 };
 
 /// Appends diagnostics lines to timestamped files under

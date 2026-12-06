@@ -364,10 +364,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(autoPlayNextEpisodeProvider.notifier).set(value),
           ),
-          // The Tailscale entry (plan 175): Android only, and
-          // the tile itself renders nothing while the Tailscale
-          // app is absent.
-          if (Platform.isAndroid) const TailscaleLaunchTile(),
+          // The Tailscale entry (plan 175): Android and iOS,
+          // and the tile itself renders nothing while the
+          // Tailscale app is absent.
+          if (Platform.isAndroid || Platform.isIOS)
+            const TailscaleLaunchTile(),
           // The Niconico Jikkyo overlay (plan 176): off by
           // default, switched here or from the player; the
           // detail screen carries the look, timing and
@@ -1121,9 +1122,20 @@ class TailscaleLaunchTile extends ConsumerWidget {
       title: const Text('Tailscale を開く'),
       subtitle: const Text('外出先から nasne につなぐときは、Tailscale の VPN をオンにします'),
       onTap: () async {
+        final diag = ref.read(diagLogProvider);
+        final platform = Platform.isIOS ? 'ios' : 'android';
+        diag(
+          DiagCategory.tailscale,
+          'tailscale launch start platform=$platform',
+        );
         final launched = await ref
             .read(tailscaleHelperProvider)
             .launchTailscale();
+        diag(
+          DiagCategory.tailscale,
+          'tailscale launch ${launched ? 'success' : 'failed'} '
+          'platform=$platform',
+        );
         if (!context.mounted) return;
         if (launched) {
           ref.read(tailscaleLaunchSignalProvider.notifier).notifyLaunched();

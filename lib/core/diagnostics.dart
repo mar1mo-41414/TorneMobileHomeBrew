@@ -40,6 +40,9 @@ enum DiagCategory {
 
   /// Antenna signal measurement sessions.
   antenna,
+
+  /// Tailscale app launch attempts.
+  tailscale,
 }
 
 /// A category-filtered diagnostics sink handle.

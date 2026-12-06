@@ -43,19 +43,19 @@ final httpClientProvider = Provider<http.Client>((ref) => http.Client());
 final androidSdkIntProvider = Provider<int?>((ref) => null);
 
 /// The Tailscale platform helper (plan 175; see
-/// app/tailscale.dart). Inert on non-Android platforms: every
-/// call answers its safe default there.
+/// app/tailscale.dart). Unsupported platforms answer safe
+/// defaults; iOS supports opening the Tailscale app.
 final tailscaleHelperProvider = Provider<TailscaleHelper>(
   (ref) => TailscaleHelper(),
 );
 
-/// Whether the Tailscale app is installed (plan 175). Always
-/// false off Android. The settings screen shows its Tailscale
-/// entry on this, and the startup guard reads it to decide
-/// whether it can apply at all.
+/// Whether the Tailscale app is installed (plan 175). The
+/// settings screen shows its Tailscale entry on this, and the
+/// Android startup guard reads it to decide whether it can
+/// apply at all.
 final tailscaleInstalledProvider = FutureProvider<bool>((ref) async {
   final helper = ref.watch(tailscaleHelperProvider);
-  if (!helper.isAndroid) return false;
+  if (!helper.isAndroid && !helper.isIOS) return false;
   return helper.isTailscaleInstalled();
 });
 
