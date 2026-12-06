@@ -1081,9 +1081,9 @@ class HomeAssistantState {
   final bool enabled;
 
   /// Whether the assistant has ever been summoned on this
-  /// install. The speech-suffix setting in the settings screen
-  /// is gated on this: the setting stays hidden until the
-  /// Easter egg has been found (plan 166).
+  /// install. This seen record is kept after dismissal; the
+  /// speech-suffix setting itself is shown only while
+  /// [enabled] (plan 166).
   final bool everActivated;
 
   final HomeAssistantStage stage;

@@ -1150,11 +1150,11 @@ class TailscaleLaunchTile extends ConsumerWidget {
 /// The app-information section at the foot of the settings
 /// screen, next to the version label (plan 166): the list of
 /// features adopted from outside implementations, the app
-/// icon picker (plan 173, always shown), and — once the
-/// Nasuka Easter egg has been found — the speech suffix
-/// setting. The suffix tile is part of the egg: it does not
-/// exist for a viewer who has never summoned the
-/// assistant.
+/// icon picker (plan 173, always shown), and — while the
+/// Nasuka Easter egg is summoned — the speech suffix setting.
+/// The suffix tile is part of the egg: it is hidden before the
+/// first summon and again after dismissal. The stored suffix
+/// itself is kept.
 class AppInfoSection extends ConsumerWidget {
   const AppInfoSection({super.key});
 
@@ -1180,7 +1180,7 @@ class AppInfoSection extends ConsumerWidget {
           ),
         ),
         const AppIconSetting(),
-        if (assistant.everActivated) const NasukaSuffixSetting(),
+        if (assistant.enabled) const NasukaSuffixSetting(),
       ],
     );
   }
@@ -1188,8 +1188,8 @@ class AppInfoSection extends ConsumerWidget {
 
 /// Nasuka's speech suffix setting (plan 166): the ending
 /// substituted into every line the Home assistant speaks.
-/// Shown only after the assistant has been summoned at least
-/// once (see AppInfoSection). The tile shows the ending in
+/// Shown only while the assistant is summoned (see
+/// AppInfoSection). The tile shows the ending in
 /// force; tapping opens the editor.
 class NasukaSuffixSetting extends ConsumerWidget {
   const NasukaSuffixSetting({super.key});
