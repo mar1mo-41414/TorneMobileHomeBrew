@@ -184,7 +184,7 @@ jobs:
                 # tool/dev_desktop_builds.md の手順で差し替える。
                 # ここの資産整理で消さないよう保持リストに入れる。
                 case "${name}" in
-                  TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-windows.zip|TorneMobileHomeBrew-dev-macos.zip)
+                  TorneMobileHomeBrew-dev-tv.apk|TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-windows.zip|TorneMobileHomeBrew-dev-macos.zip)
                     keep=1
                     ;;
                 esac
