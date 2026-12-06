@@ -48,6 +48,12 @@ const antennaMonitorHistorySize = 60;
 /// viewer can switch it back on.
 const antennaBeepAutoOff = Duration(minutes: 2);
 
+/// Consecutive unread samples before the screen gives up
+/// and says so, instead of spinning forever. At the
+/// one-second polling interval this is about five
+/// seconds without a reading.
+const antennaMonitorMaxConsecutiveFailures = 5;
+
 class AntennaMonitorScreen extends ConsumerStatefulWidget {
   const AntennaMonitorScreen({super.key, required this.reg});
 
@@ -72,6 +78,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
   bool _proMode = false;
   bool _beepEnabled = false;
   int _elapsedSeconds = 0;
+  int _consecutiveFailures = 0;
   AntennaSignalSample? _latest;
   String? _notice;
   final List<AntennaSignalSample> _history = [];
@@ -185,7 +192,10 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
       return;
     }
     if (!mounted) return;
-    final session = AntennaMeasurementSession(_info);
+    final session = AntennaMeasurementSession(
+      _info,
+      diag: ref.read(diagLogProvider),
+    );
     setState(() {
       _measuring = true;
       _history.clear();
@@ -193,6 +203,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
       _latest = null;
       _notice = null;
       _elapsedSeconds = 0;
+      _consecutiveFailures = 0;
     });
     try {
       await session.start(channel);
@@ -238,6 +249,11 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
     try {
       final sample = await session.sample();
       if (!mounted || _session != session) return;
+      if (sample.antennaLevel == null) {
+        await _noteSampleFailure(session, '受信レベルを取得できませんでした。測定を停止しました。');
+        return;
+      }
+      _consecutiveFailures = 0;
       setState(() {
         _latest = sample;
         _history.add(sample);
@@ -250,12 +266,31 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
         }
       });
       unawaited(_retuneBeep(sample));
-    } catch (_) {
-      // One unread sample does not end the measurement;
-      // the next tick reads again.
+    } catch (e) {
+      if (!mounted || _session != session) return;
+      await _noteSampleFailure(
+        session,
+        '受信レベルを取得できませんでした (${userMessageForError(e)})。'
+        '測定を停止しました。',
+      );
     } finally {
       _sampling = false;
     }
+  }
+
+  /// Counts one unread sample. A single failure is
+  /// retried on the next tick; a run of them stops the
+  /// measurement with [message] on screen, so the bar
+  /// never spins without a reading or an explanation.
+  Future<void> _noteSampleFailure(
+    AntennaMeasurementSession session,
+    String message,
+  ) async {
+    _consecutiveFailures++;
+    if (_consecutiveFailures < antennaMonitorMaxConsecutiveFailures) return;
+    if (!mounted || _session != session) return;
+    setState(() => _notice = message);
+    await _stopMeasurement();
   }
 
   Future<void> _retuneBeep(AntennaSignalSample sample) async {
@@ -397,7 +432,15 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
         ),
         const SizedBox(height: 8),
         LinearProgressIndicator(
-          value: level == null ? null : (level / maxScale).clamp(0, 1),
+          // Before the first reading of a running
+          // measurement the bar is indeterminate; before
+          // measurement starts (and after it stops without
+          // a reading) it rests empty instead of moving.
+          value: level != null
+              ? (level / maxScale).clamp(0, 1)
+              : _measuring
+              ? null
+              : 0,
           minHeight: 12,
         ),
         const SizedBox(height: 8),
@@ -475,7 +518,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
         _statRow(
           '経過 / 自動停止まで',
           _measuring
-              ? '秒 / '
+              ? '$_elapsedSeconds秒 / '
                     '${antennaMonitorAutoStop.inSeconds - _elapsedSeconds}秒'
               : '—',
         ),

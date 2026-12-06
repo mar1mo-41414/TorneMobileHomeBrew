@@ -37,6 +37,9 @@ enum DiagCategory {
 
   /// UI-level events (e.g. a playback failure shown to the user).
   ui,
+
+  /// Antenna signal measurement sessions.
+  antenna,
 }
 
 /// A category-filtered diagnostics sink handle.

@@ -39,6 +39,40 @@ void main() {
       expect(content, contains('[ui] playback start failed: sample'));
     });
 
+    test('default rotation keeps ten debug logs and spares playback', () async {
+      final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final logDir = Directory('${dir.path}/debug_logs');
+      await logDir.create(recursive: true);
+      for (var i = 0; i < 12; i++) {
+        final file = File(
+          '${logDir.path}/tmhb-debug-20261206-'
+          '${i.toString().padLeft(6, '0')}-000.log',
+        );
+        await file.writeAsString('old $i\n');
+        await file.setLastModified(DateTime(2026, 12, 6, 0, i));
+      }
+      final playback = File('${logDir.path}/playback_events.log');
+      await playback.writeAsString('playback\n');
+      await playback.setLastModified(DateTime(2026, 12, 5));
+
+      final sink = FileDebugLogSink(dir);
+      expect(sink.maxFiles, 10);
+      sink.write(DiagCategory.ui, 'new line');
+      await sink.flush();
+
+      final debugFiles = await logDir
+          .list()
+          .where(
+            (e) =>
+                e is File &&
+                e.uri.pathSegments.last.startsWith('tmhb-debug-'),
+          )
+          .toList();
+      expect(debugFiles, hasLength(10));
+      expect(await playback.exists(), isTrue);
+    });
+
     test('rotation keeps the file count within the cap', () async {
       final dir = await Directory.systemTemp.createTemp('tmhb_debug_test');
       addTearDown(() => dir.delete(recursive: true));
@@ -70,6 +104,11 @@ void main() {
   });
 
   group('DebugSettings', () {
+    test('antenna measurement has its own log switch', () {
+      expect(const DebugSettings().categories, contains(DiagCategory.antenna));
+      expect(diagCategoryLabel(DiagCategory.antenna), 'アンテナ測定');
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

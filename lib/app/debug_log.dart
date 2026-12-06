@@ -32,6 +32,7 @@ class DebugSettings {
       DiagCategory.epg,
       DiagCategory.discovery,
       DiagCategory.ui,
+      DiagCategory.antenna,
     },
   });
 
@@ -69,6 +70,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.epg => '番組表',
   DiagCategory.discovery => '機器の発見',
   DiagCategory.ui => 'UI',
+  DiagCategory.antenna => 'アンテナ測定',
 };
 
 /// Appends diagnostics lines to timestamped files under
@@ -78,8 +80,8 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
 class FileDebugLogSink {
   FileDebugLogSink(
     this._storeDirectory, {
-    this.maxFiles = 5,
-    this.maxTotalBytes = 2 * 1024 * 1024,
+    this.maxFiles = 10,
+    this.maxTotalBytes = 5 * 1024 * 1024,
     this.maxFileBytes = 512 * 1024,
   });
 
@@ -124,7 +126,15 @@ class FileDebugLogSink {
   Future<void> _prune(Directory dir) async {
     final files = <File>[];
     await for (final entity in dir.list()) {
-      if (entity is File && entity.path.endsWith('.log')) files.add(entity);
+      // Only this sink's own files rotate. The playback
+      // event log shares the directory but is not a debug
+      // log and must neither count toward the ten kept
+      // files nor be pruned by them.
+      if (entity is File &&
+          entity.uri.pathSegments.last.startsWith('tmhb-debug-') &&
+          entity.path.endsWith('.log')) {
+        files.add(entity);
+      }
     }
     final stats = <File, FileStat>{};
     var total = 0;

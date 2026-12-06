@@ -342,6 +342,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('まだ判定できません'), findsOneWidget);
     expect(find.text('統計をリセット'), findsOneWidget);
+    // Before measurement starts the level bar rests empty;
+    // it must not animate as if a reading were loading.
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, 0);
   });
 
   testWidgets('health monitoring setting is off by default', (tester) async {

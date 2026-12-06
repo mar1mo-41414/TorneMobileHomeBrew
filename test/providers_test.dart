@@ -111,8 +111,8 @@ void main() {
     );
 
     await services.deviceInfo.startPhysicalInfo(channel);
-    final sample = await services.deviceInfo.getPhysicalInfo();
-    await services.deviceInfo.stopPhysicalInfo();
+    final sample = await services.deviceInfo.getPhysicalInfo(channel);
+    await services.deviceInfo.stopPhysicalInfo(channel);
 
     expect(sample.antennaLevel, 42);
     expect(
@@ -127,7 +127,17 @@ void main() {
     expect(requests[0].headers['X-DTVToken'], isNotEmpty);
     expect(requests[1].method, 'GET');
     expect(requests[1].headers.containsKey('X-DTVToken'), isFalse);
+    // Get and Stop are keyed by the same physical channel
+    // as Start; without it the unit answers HTTP 400.
+    expect(requests[1].url.queryParameters, {
+      'broadcastingType': '2',
+      'freqChannelNo': '31',
+    });
     expect(requests[2].method, 'POST');
     expect(requests[2].headers['X-DTVToken'], isNotEmpty);
+    expect(Uri.splitQueryString(requests[2].body), {
+      'broadcastingType': '2',
+      'freqChannelNo': '31',
+    });
   });
 }

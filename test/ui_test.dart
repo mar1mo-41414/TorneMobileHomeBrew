@@ -155,11 +155,11 @@ class FakeDeviceInfo implements DeviceInfoService {
   Future<void> startPhysicalInfo(Channel channel) async {}
 
   @override
-  Future<AntennaSignalSample> getPhysicalInfo() async =>
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel) async =>
       const AntennaSignalSample(antennaLevel: 50);
 
   @override
-  Future<void> stopPhysicalInfo() async {}
+  Future<void> stopPhysicalInfo(Channel channel) async {}
 }
 
 class FakeSchedules implements ScheduleService {

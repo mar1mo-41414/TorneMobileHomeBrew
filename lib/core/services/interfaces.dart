@@ -67,12 +67,16 @@ abstract interface class DeviceInfoService {
   Future<void> startPhysicalInfo(Channel channel);
 
   /// Reads the current sample of the open measurement
-  /// session (channelPhysicalInfoGet).
-  Future<AntennaSignalSample> getPhysicalInfo();
+  /// session (channelPhysicalInfoGet). The unit keys the
+  /// reading by the same physical channel Start opened:
+  /// omitting it is rejected with HTTP 400 (measured on
+  /// CECH-ZNR2J firmware 2.60).
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel);
 
   /// Closes the measurement session
-  /// (channelPhysicalInfoGetStop).
-  Future<void> stopPhysicalInfo();
+  /// (channelPhysicalInfoGetStop), addressed by the same
+  /// physical channel as Start and Get.
+  Future<void> stopPhysicalInfo(Channel channel);
 }
 
 /// Reservations (UPnP SOAP X_ScheduledRecording, plan 12.1 / 12.3).
