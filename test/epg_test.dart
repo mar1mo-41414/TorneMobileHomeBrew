@@ -344,6 +344,72 @@ void main() {
       expect(guide.from, DateTime.utc(2026, 11, 16, 0, 55));
     });
 
+    test('content descriptor: an extension entry before the genre '
+        'entry is skipped (plan 188)', () {
+      // CS form: [0xE extension + user nibble][映画 6/0 + user
+      // nibble]. The stored genre is the standard entry, not
+      // the label-less extension value.
+      final ev = _event(
+        id: 0x110,
+        mjd: 61360,
+        timeBcd: [0x12, 0x00, 0x00],
+        durationBcd: [0x00, 0x30, 0x00],
+        descriptors: [
+          ..._descriptor(0x54, [0xe0, 0x12, 0x60, 0x00]),
+        ],
+      );
+      final plain = Uint8List.fromList([
+        ..._section(tableId: 0x50, sectionNumber: 41, eventsBytes: ev),
+      ]);
+      final guide = parseEpgGuide(plain, const [_channel],
+          broadcastingType: 2);
+      final parsed = guide.services.single.events.single;
+      expect(parsed.genreLevel1, 6);
+      expect(parsed.genreLevel2, 0);
+    });
+
+    test('content descriptor: extension entries only keep the '
+        'first entry (plan 188)', () {
+      final ev = _event(
+        id: 0x111,
+        mjd: 61360,
+        timeBcd: [0x12, 0x30, 0x00],
+        durationBcd: [0x00, 0x30, 0x00],
+        descriptors: [
+          ..._descriptor(0x54, [0xe5, 0x34]),
+        ],
+      );
+      final plain = Uint8List.fromList([
+        ..._section(tableId: 0x50, sectionNumber: 42, eventsBytes: ev),
+      ]);
+      final guide = parseEpgGuide(plain, const [_channel],
+          broadcastingType: 2);
+      final parsed = guide.services.single.events.single;
+      expect(parsed.genreLevel1, 14);
+      expect(parsed.genreLevel2, 5);
+    });
+
+    test('content descriptor: the first standard entry wins when '
+        'several genres are listed (plan 188)', () {
+      final ev = _event(
+        id: 0x112,
+        mjd: 61360,
+        timeBcd: [0x13, 0x00, 0x00],
+        durationBcd: [0x00, 0x30, 0x00],
+        descriptors: [
+          ..._descriptor(0x54, [0x30, 0x00, 0x60, 0x00]),
+        ],
+      );
+      final plain = Uint8List.fromList([
+        ..._section(tableId: 0x50, sectionNumber: 43, eventsBytes: ev),
+      ]);
+      final guide = parseEpgGuide(plain, const [_channel],
+          broadcastingType: 2);
+      final parsed = guide.services.single.events.single;
+      expect(parsed.genreLevel1, 3);
+      expect(parsed.genreLevel2, 0);
+    });
+
     test('a section with a broken CRC is ignored', () {
       final extra = _event(
         id: 0x103,

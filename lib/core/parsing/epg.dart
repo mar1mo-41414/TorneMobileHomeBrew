@@ -367,9 +367,31 @@ _EventFields _parseDescriptors(Uint8List plain, int start, int end) {
           extParts[number] = part;
         }
       case 0x54: // content_descriptor
+        // The descriptor is a list of 2-byte entries
+        // (level-1 / level-2 nibbles + a user nibble byte), and
+        // an event can carry several genres. CS broadcasters in
+        // particular prepend an extension entry (level 1 = 0xE,
+        // whose classification rides on the user nibble) ahead of
+        // the standard genre entry: measured on the real CS
+        // capture, 399 of 9,172 genre-bearing events open with
+        // 0xE and every one of them names a standard genre in a
+        // later entry (plan 188). Taking only the first entry
+        // therefore left those events with the label-less 0xE —
+        // no genre on the detail sheet and no hit in the genre
+        // search (映画 106 -> 447 events, スポーツ 750 -> 801).
+        // The stored genre is the first entry that is not an
+        // extension entry, or the first entry when every entry
+        // is one.
         if (body.isNotEmpty) {
-          fields.genreLevel1 = body[0] >> 4;
-          fields.genreLevel2 = body[0] & 0x0f;
+          var chosen = 0;
+          for (var i = 0; i + 1 < body.length; i += 2) {
+            if (body[i] >> 4 != 0x0e) {
+              chosen = i;
+              break;
+            }
+          }
+          fields.genreLevel1 = body[chosen] >> 4;
+          fields.genreLevel2 = body[chosen] & 0x0f;
         }
     }
     p += 2 + len;
