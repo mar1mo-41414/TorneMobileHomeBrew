@@ -16,6 +16,7 @@ import '../core/core.dart';
 import 'channel_badge.dart';
 import 'error_messages.dart';
 import 'format.dart';
+import 'auto_record_screen.dart';
 import 'schedule_form.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -40,6 +41,13 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
       appBar: AppBar(
         title: const Text('予約'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.auto_awesome_outlined),
+            tooltip: 'おまかせ録画',
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const AutoRecordScreen())),
+          ),
           if (reg != null)
             IconButton(
               icon: const Icon(Icons.refresh),

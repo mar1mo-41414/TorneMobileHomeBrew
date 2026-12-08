@@ -16,9 +16,11 @@ import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_deinterlace_policy.dart';
+import '../ui/auto_record_policy.dart';
 import '../ui/schedule_destination.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
+import 'auto_record_checker.dart';
 import 'background_session_notifier.dart';
 import 'app_icon.dart';
 import 'credential_downloads.dart';
@@ -393,6 +395,124 @@ class RecordDestinationMemoryNotifier extends Notifier<Map<String, String>> {
 final recordDestinationMemoryProvider =
     NotifierProvider<RecordDestinationMemoryNotifier, Map<String, String>>(
       RecordDestinationMemoryNotifier.new,
+    );
+
+/// The viewer's おまかせ録画 rules (plan 192), in priority
+/// order. The rules live in their own key-value entry, apart
+/// from the registrations and from the volatile run state
+/// (the consumed-once record below), and this key is written
+/// only by [save] — an explicit viewer edit. A checker run
+/// never writes it, so a stored value that does not parse is
+/// never overwritten by anything automatic: [AutoRecordRulesState.corrupt]
+/// reports it, the rules read as empty, and only a viewer edit
+/// (which calls [save]) replaces the value.
+class AutoRecordRulesState {
+  const AutoRecordRulesState({required this.rules, this.corrupt = false});
+
+  final List<AutoRecordRule> rules;
+
+  /// The stored value was present but not a rule list. The
+  /// value itself is left untouched until the viewer saves.
+  final bool corrupt;
+}
+
+class AutoRecordRulesNotifier extends Notifier<AutoRecordRulesState> {
+  static const _key = 'auto_record_rules';
+  bool _dirty = false;
+
+  @override
+  AutoRecordRulesState build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final parsed = tryParseAutoRecordRules(raw);
+      if (parsed == null) {
+        state = const AutoRecordRulesState(rules: [], corrupt: true);
+      } else if (parsed.isNotEmpty) {
+        state = AutoRecordRulesState(rules: parsed);
+      }
+    });
+    return const AutoRecordRulesState(rules: []);
+  }
+
+  /// Persists [rules] as the whole rule list. This is the only
+  /// writer of the rules key, and every call site is a viewer
+  /// edit on the auto-record screen (add / edit / reorder /
+  /// toggle / delete, plan 192).
+  Future<void> save(List<AutoRecordRule> rules) async {
+    _dirty = true;
+    state = AutoRecordRulesState(rules: List.unmodifiable(rules));
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeAutoRecordRules(rules));
+    ref.read(diagLogProvider)(
+      DiagCategory.autoRecord,
+      'rules saved: count=${rules.length}',
+    );
+  }
+}
+
+final autoRecordRulesProvider =
+    NotifierProvider<AutoRecordRulesNotifier, AutoRecordRulesState>(
+      AutoRecordRulesNotifier.new,
+    );
+
+/// The consumed-once record for おまかせ録画 (plan 192): rule
+/// id -> the event key the rule fired on. Volatile run state,
+/// so it lives in its own key-value entry, apart from the
+/// rules: a corrupt value here degrades to "nothing consumed"
+/// and can never erase a rule.
+class AutoRecordConsumedNotifier extends Notifier<Map<String, String>> {
+  static const _key = 'auto_record_consumed_once';
+  bool _dirty = false;
+
+  @override
+  Map<String, String> build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final restored = parseAutoRecordConsumed(raw);
+      if (restored.isNotEmpty) state = restored;
+    });
+    return const {};
+  }
+
+  /// Replaces the record with the checker's post-run record
+  /// and persists it (awaited: consumption must not be lost to
+  /// a process exit between runs, or a once-only rule could
+  /// fire twice).
+  Future<void> replaceAll(Map<String, String> consumed) async {
+    _dirty = true;
+    state = Map.unmodifiable(consumed);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeAutoRecordConsumed(consumed));
+  }
+}
+
+final autoRecordConsumedProvider =
+    NotifierProvider<AutoRecordConsumedNotifier, Map<String, String>>(
+      AutoRecordConsumedNotifier.new,
+    );
+
+/// The last checker run's result, for the auto-record screen's
+/// result area. Session-only: a run the viewer has not seen
+/// the outcome of is not replayed after a restart; the created
+/// reservations themselves are on the devices.
+class AutoRecordLastResultNotifier extends Notifier<AutoRecordRunResult?> {
+  @override
+  AutoRecordRunResult? build() => null;
+
+  void set(AutoRecordRunResult result) => state = result;
+}
+
+final autoRecordLastResultProvider =
+    NotifierProvider<AutoRecordLastResultNotifier, AutoRecordRunResult?>(
+      AutoRecordLastResultNotifier.new,
     );
 
 /// The viewer's playback buffer choice (plan 126): how much

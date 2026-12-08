@@ -71,6 +71,11 @@ enum DiagCategory {
   /// switches, remembered-destination restores, fallbacks and
   /// creation outcomes (plan 191).
   reservation,
+
+  /// Auto-record (おまかせ録画) rule checks: matches, creations,
+  /// duplicate skips, cap stops, failures and rule saves
+  /// (plan 192).
+  autoRecord,
 }
 
 /// A category-filtered diagnostics sink handle.
