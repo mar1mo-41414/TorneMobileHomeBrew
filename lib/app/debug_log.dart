@@ -36,6 +36,8 @@ class DebugSettings {
       DiagCategory.tailscale,
       DiagCategory.miniGuide,
       DiagCategory.deinterlace,
+      DiagCategory.epgParse,
+      DiagCategory.epgContinuous,
     },
   });
 
@@ -116,6 +118,8 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.tailscale => 'Tailscale',
   DiagCategory.miniGuide => 'ミニ番組表',
   DiagCategory.deinterlace => 'インターレース解除',
+  DiagCategory.epgParse => '番組表パース (isolate)',
+  DiagCategory.epgContinuous => '番組表の連続スクロール',
 };
 
 /// Appends diagnostics lines to timestamped files under

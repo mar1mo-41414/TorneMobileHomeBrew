@@ -50,6 +50,16 @@ enum DiagCategory {
   /// Deinterlace mode application and the filter state mpv
   /// settled on (plan 187).
   deinterlace,
+
+  /// Programme guide parsing on the worker isolate: the
+  /// version-table walk and the inflate + EIT parse stages
+  /// (plan 189.2).
+  epgParse,
+
+  /// Continuous (seamless, midnight-crossing) programme
+  /// guide scrolling: axis range, tab jumps and visible-day
+  /// tracking (plan 189.3).
+  epgContinuous,
 }
 
 /// A category-filtered diagnostics sink handle.
