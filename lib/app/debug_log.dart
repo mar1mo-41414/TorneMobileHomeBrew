@@ -38,6 +38,7 @@ class DebugSettings {
       DiagCategory.deinterlace,
       DiagCategory.epgParse,
       DiagCategory.epgContinuous,
+      DiagCategory.continuousPlay,
     },
   });
 
@@ -120,6 +121,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.deinterlace => 'インターレース解除',
   DiagCategory.epgParse => '番組表パース (isolate)',
   DiagCategory.epgContinuous => '番組表の連続スクロール',
+  DiagCategory.continuousPlay => '連続再生 (複数選択)',
 };
 
 /// Appends diagnostics lines to timestamped files under

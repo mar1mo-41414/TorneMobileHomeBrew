@@ -75,6 +75,7 @@ import 'format.dart';
 import 'playback_launcher.dart';
 import 'player_chase_policy.dart';
 import 'player_next_episode_policy.dart';
+import 'player_playlist_policy.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'title_selection_policy.dart';
@@ -514,13 +515,30 @@ class _TitleListState extends ConsumerState<_TitleList> {
   String? _genre;
   bool _unwatchedOnly = false;
 
-  /// Multi-selection for a bulk deletion (see
-  /// title_selection_policy.dart): while [_selecting] the
-  /// rows carry checkboxes instead of thumbnails and a
+  /// Multi-selection, shared by the bulk deletion and
+  /// continuous playback (see title_selection_policy.dart
+  /// and player_playlist_policy.dart): while [_selecting]
+  /// the rows carry checkboxes instead of thumbnails and a
   /// tap toggles the title's membership in [_selectedIds]
-  /// instead of opening its detail.
+  /// instead of opening its detail. What a selected title
+  /// may undergo is each action's own rule, validated at
+  /// each action's start.
   bool _selecting = false;
   final Set<String> _selectedIds = {};
+
+  /// A continuous-playlist start is in flight: the first
+  /// title's session takes a second or more to begin, and
+  /// a second tap in that window must not start a second
+  /// playlist (the same re-entrancy guard as the detail
+  /// view's playback start, plan 35).
+  bool _playlistStarting = false;
+
+  /// The playlist title currently on screen, tracked so
+  /// the player's resume report — a single sink fixed when
+  /// the screen is built — lands on the title actually
+  /// being watched as the queue advances. Set at the
+  /// playlist's start and by each advance's starter.
+  RecordedTitle? _playlistCurrent;
 
   @override
   void dispose() {
@@ -548,7 +566,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
             ),
             ListTile(
               leading: const Icon(Icons.checklist),
-              title: const Text('複数選択して一括削除'),
+              title: const Text('複数選択'),
               onTap: () => Navigator.of(sheetContext).pop('select'),
             ),
             ListTile(
@@ -585,16 +603,16 @@ class _TitleListState extends ConsumerState<_TitleList> {
   }
 
   /// Enters multi-selection, with [first] already
-  /// selected when it may be deleted. A first title that
-  /// is excluded (protected / recording) still opens the
+  /// selected when it may be picked at all. A first title
+  /// that is excluded (still recording) still opens the
   /// mode — the viewer picked the entry — and is told why
   /// that title is not among the selected.
   void _enterSelection(RecordedTitle first) {
     setState(() {
       _selecting = true;
-      if (titleBulkDeletable(first)) _selectedIds.add(first.id);
+      if (titleSelectionEligible(first)) _selectedIds.add(first.id);
     });
-    final reason = titleBulkDeleteExclusionReason(first);
+    final reason = titleSelectionExclusionReason(first);
     if (reason != null) showSnack(context, reason);
   }
 
@@ -606,11 +624,11 @@ class _TitleListState extends ConsumerState<_TitleList> {
   }
 
   /// Toggles one title's membership. An excluded title
-  /// (protected / recording) never joins; the tap answers
-  /// with the reason instead of a silent no-op.
+  /// (still recording) never joins; the tap answers with
+  /// the reason instead of a silent no-op.
   void _toggleSelection(RecordedTitle title) {
-    if (!titleBulkDeletable(title)) {
-      final reason = titleBulkDeleteExclusionReason(title);
+    if (!titleSelectionEligible(title)) {
+      final reason = titleSelectionExclusionReason(title);
       if (reason != null) showSnack(context, reason);
       return;
     }
@@ -619,13 +637,13 @@ class _TitleListState extends ConsumerState<_TitleList> {
     });
   }
 
-  /// Selects every deletable title in the current view
+  /// Selects every selectable title in the current view
   /// (the filter and sort in force): "all" means all of
   /// what the viewer is looking at, never the whole
   /// library behind a filter.
   void _selectAllInView(List<RecordedTitle> view) {
     setState(() {
-      _selectedIds.addAll(view.where(titleBulkDeletable).map((t) => t.id));
+      _selectedIds.addAll(view.where(titleSelectionEligible).map((t) => t.id));
     });
   }
 
@@ -658,6 +676,123 @@ class _TitleListState extends ConsumerState<_TitleList> {
       skipped: skipped,
     );
     if (mounted) _exitSelection();
+  }
+
+  /// Starts continuous playback of the selected titles
+  /// (plan 190; see player_playlist_policy.dart): the queue
+  /// is the selected titles in the current view's order,
+  /// snapshotted here, and the player advances through it
+  /// on the next-episode mechanism with the playlist's own
+  /// starter — the series autoplay is not consulted, and
+  /// nothing is appended after the queue's last title.
+  /// Every queued title starts at its head (no resume).
+  Future<void> _playSelected(List<RecordedTitle> view) async {
+    if (_playlistStarting) return;
+    final queue = continuousPlaylistQueue(
+      view: view,
+      selectedIds: _selectedIds,
+    );
+    if (queue.isEmpty) {
+      showSnack(context, '連続再生できるタイトルがありません');
+      return;
+    }
+    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
+    if (!engine.isSupported) {
+      await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
+      return;
+    }
+    final first = queue.first;
+    if (first.res.isEmpty) {
+      showSnack(context, '再生可能なコンテンツがありません');
+      return;
+    }
+    final diag = ref.read(diagLogProvider);
+    final notQueued = _selectedIds.length - queue.length;
+    if (notQueued > 0) {
+      // Selected titles the current view no longer shows,
+      // or that started recording after being selected:
+      // named in count, never silently dropped.
+      showSnack(context, '選択中の $notQueued 件は連続再生に含まれません');
+    }
+    diag(
+      DiagCategory.continuousPlay,
+      'playlist: starting ${queue.length} titles in list order, '
+      'first "${first.title}"',
+    );
+    final quality = ref.read(playbackQualityProvider);
+    final res = first.res.resForPreferredQuality(quality) ?? first.res.first;
+    setState(() => _playlistStarting = true);
+    _playlistCurrent = first;
+    try {
+      await startPlaybackAndShowPlayer(
+        context: context,
+        ref: ref,
+        start: () => engine.startPlayback(first, res),
+        buildPlayer: (session) => PlayerScreen(
+          title: first.title,
+          session: session,
+          currentEpisode: first,
+          continuousPlaylist: true,
+          nextEpisode: continuousPlaylistFollowing(queue, first),
+          onPlayNextEpisode: (episode) => _startPlaylistTitle(queue, episode),
+          onEpisodeCompleted: (finished) => reportResumePosition(
+            ref: ref,
+            reg: widget.reg,
+            titleId: finished.id,
+            position: Duration.zero,
+          ),
+          onResumePosition: (position) => reportResumePosition(
+            ref: ref,
+            reg: widget.reg,
+            titleId: (_playlistCurrent ?? first).id,
+            position: position,
+          ),
+        ),
+        unsupportedSubject: '録画の再生',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _playlistStarting = false);
+        _exitSelection();
+      }
+    }
+  }
+
+  /// The playlist's next-title starter: begins [episode]
+  /// at its head with the saved playback quality and
+  /// resolves the title after it in the snapshotted queue,
+  /// so the chain advances without re-reading the list.
+  /// Null when the title cannot be started — the advance
+  /// then does not happen and the finished title's screen
+  /// state stands, as with a failed next episode.
+  Future<NextEpisodePlayback?> _startPlaylistTitle(
+    List<RecordedTitle> queue,
+    RecordedTitle episode,
+  ) async {
+    final diag = ref.read(diagLogProvider);
+    if (episode.res.isEmpty) {
+      diag(
+        DiagCategory.continuousPlay,
+        'playlist: "${episode.title}" has no playable res; advance stops',
+      );
+      return null;
+    }
+    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
+    if (!engine.isSupported) return null;
+    final quality = ref.read(playbackQualityProvider);
+    final res = episode.res.resForPreferredQuality(quality) ?? episode.res.first;
+    final session = await engine.startPlayback(episode, res);
+    _playlistCurrent = episode;
+    final index = queue.indexWhere((t) => t.id == episode.id);
+    diag(
+      DiagCategory.continuousPlay,
+      'playlist: started ${index + 1}/${queue.length} "${episode.title}"',
+    );
+    return NextEpisodePlayback(
+      session: session,
+      title: episode,
+      followingEpisode: continuousPlaylistFollowing(queue, episode),
+    );
   }
 
   void _clearFilters() {
@@ -830,10 +965,18 @@ class _TitleListState extends ConsumerState<_TitleList> {
         if (_selecting)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Row(
+            // A Wrap, not a Row: with the continuous-play
+            // entry beside the deletion (plan 190) the bar's
+            // actions no longer fit one line on a narrow
+            // (phone portrait) width, and the overflow cut
+            // the delete button off screen. Wrapping keeps
+            // every action reachable at any width.
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text('${_selectedIds.length} 件を選択中'),
-                const Spacer(),
                 TextButton(
                   onPressed: () => _selectAllInView(view),
                   child: const Text('表示中を全選択'),
@@ -841,6 +984,12 @@ class _TitleListState extends ConsumerState<_TitleList> {
                 TextButton(
                   onPressed: _exitSelection,
                   child: const Text('キャンセル'),
+                ),
+                OutlinedButton(
+                  onPressed: _selectedIds.isEmpty || _playlistStarting
+                      ? null
+                      : () => _playSelected(view),
+                  child: const Text('連続再生'),
                 ),
                 FilledButton(
                   onPressed: _selectedIds.isEmpty
@@ -938,7 +1087,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
             leading: _selecting
                 ? Checkbox(
                     value: _selectedIds.contains(t.id),
-                    onChanged: titleBulkDeletable(t)
+                    onChanged: titleSelectionEligible(t)
                         ? (_) => _toggleSelection(t)
                         : null,
                   )

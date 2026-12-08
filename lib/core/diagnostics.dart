@@ -60,6 +60,11 @@ enum DiagCategory {
   /// guide scrolling: axis range, tab jumps and visible-day
   /// tracking (plan 189.3).
   epgContinuous,
+
+  /// Continuous playback of a multi-selected set of recorded
+  /// titles: queue building, title advances and the playback
+  /// rate carried across them (plan 190).
+  continuousPlay,
 }
 
 /// A category-filtered diagnostics sink handle.

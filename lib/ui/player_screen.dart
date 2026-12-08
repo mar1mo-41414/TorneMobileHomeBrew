@@ -339,6 +339,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.currentEpisode,
     this.nextEpisode,
     this.onPlayNextEpisode,
+    this.continuousPlaylist = false,
     this.onEpisodeCompleted,
     this.chase = false,
     this.onChaseFollowNext,
@@ -443,6 +444,15 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// Starts [nextEpisode] (and resolves the one after it) when
   /// the current episode ends. See player_next_episode_policy.
   final NextEpisodeStarter? onPlayNextEpisode;
+
+  /// The advance wired through [nextEpisode] /
+  /// [onPlayNextEpisode] is a viewer-chosen continuous
+  /// playlist (plan 190; see player_playlist_policy), not a
+  /// series' next episode: the countdown card names a next
+  /// title rather than a next episode, and the advance is
+  /// recorded under the continuous-play diagnostics. The
+  /// mechanism is the same one — only its meaning differs.
+  final bool continuousPlaylist;
 
   /// Called with an episode that played to its end because the
   /// next one took over, so the caller can settle its resume
@@ -2002,6 +2012,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       DiagCategory.playback,
       'player: advancing to the next episode "${next.title}"',
     );
+    if (widget.continuousPlaylist) {
+      _diag(
+        DiagCategory.continuousPlay,
+        'playlist: advancing to "${next.title}" '
+        'at ${playbackSpeedLabel(_playbackRate)}',
+      );
+    }
     _ring('next_episode', {'positionSec': _lastPosition.inSeconds});
     if (finished != null) {
       widget.onEpisodeCompleted?.call(finished);
@@ -3121,6 +3138,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       await _player.open(Media(_session.mediaUri.toString(), start: start));
       _applyEffectiveVolume();
+      // The playback rate is re-applied after every recorded
+      // open (plan 190): a title switch — a playlist advance
+      // or a next-episode advance — goes through this same
+      // open, and the rate the viewer chose must hold for the
+      // new title exactly as the volume above does, by this
+      // screen's own act rather than by mpv happening to keep
+      // the property across opens. The first open of a viewing
+      // has the default 1.0 in force and skips this; live and
+      // chase playbacks offer no rate and never carry one.
+      if (!widget.live && !widget.chase && _playbackRate != 1.0) {
+        try {
+          await _player.setRate(_playbackRate);
+          _diag(
+            DiagCategory.playback,
+            'player: playback rate re-applied after open: '
+            '${playbackSpeedLabel(_playbackRate)}',
+          );
+        } catch (e) {
+          _diag(DiagCategory.playback, 'player: rate re-apply failed: $e');
+        }
+      }
       _diag(DiagCategory.playback, 'player: open completed');
       _ring('open', {'live': widget.live, 'startSec': start?.inSeconds ?? 0});
       await _logDecodeStatus();
@@ -3991,7 +4029,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '次の話: ${next.title}',
+                '${widget.continuousPlaylist ? '次のタイトル' : '次の話'}: '
+                '${next.title}',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               const SizedBox(height: 4),
