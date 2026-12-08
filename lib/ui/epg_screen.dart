@@ -1,7 +1,10 @@
 /// Programme guide screen (plan 21): the channel x time grid for
 /// one broadcasting band (terrestrial / BS / CS) at a time, in the
 /// official torne layout style —
-/// channels as columns, time flowing downwards, one day at a time.
+/// channels as columns, time flowing downwards on one continuous
+/// axis across days (plan 189.3: scrolling crosses midnight
+/// seamlessly; the day selector jumps to a day and follows the
+/// scroll).
 /// Data comes from MetadataService.getProgrammeGuide (the EPGGet
 /// dataset behind the MetadataService boundary, plan 12.8); the
 /// screen only slices and renders it.
@@ -35,6 +38,7 @@ import 'error_messages.dart';
 import 'format.dart';
 import 'live_screen.dart';
 import 'schedule_form.dart';
+import 'epg_continuous_policy.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_zoom.dart';
 import 'tv_focus.dart';
@@ -660,6 +664,14 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                     _selectedDay = day;
                     _scrolledToNow = false;
                   }),
+                  diag: ref.watch(diagLogProvider),
+                  onVisibleDay: (day) => setState(() {
+                    // Scroll-driven day tracking only moves
+                    // the selector's highlight; it must not
+                    // reset the scroll-to-now state or the
+                    // grid (plan 189.3).
+                    if (_selectedDay != day) _selectedDay = day;
+                  }),
                   rulerController: _rulerController,
                   bodyController: _bodyController,
                   gridController: _gridController,
@@ -726,6 +738,8 @@ class _GuideView extends StatefulWidget {
     required this.logos,
     required this.selectedDay,
     required this.onSelectDay,
+    required this.diag,
+    required this.onVisibleDay,
     required this.rulerController,
     required this.bodyController,
     required this.gridController,
@@ -762,6 +776,14 @@ class _GuideView extends StatefulWidget {
   final Map<int, List<int>> logos;
   final DateTime? selectedDay;
   final ValueChanged<DateTime> onSelectDay;
+
+  /// Diagnostics sink for the continuous axis (plan 189.3).
+  final DiagLog diag;
+
+  /// Reports the day the viewport's top has scrolled into,
+  /// so the day selector's highlight can follow the scroll
+  /// without the grid being rebuilt for the new day.
+  final ValueChanged<DateTime> onVisibleDay;
   final ScrollController rulerController;
   final ScrollController bodyController;
   final ScrollController gridController;
@@ -777,6 +799,90 @@ class _GuideViewState extends State<_GuideView> {
   /// grid (epg_grid_cache.dart); identity-keyed, so a
   /// refreshed guide or logo map invalidates it.
   final EpgGridCache _cache = EpgGridCache();
+
+  /// The day the viewport's top currently belongs to, as
+  /// tracked from the vertical scroll position (plan
+  /// 189.3). The day selector highlights this day; the
+  /// parent's selected day is only the initial value and
+  /// the tab-jump target.
+  DateTime? _visibleDay;
+
+  /// The timeline geometry of the latest build, kept so
+  /// the scroll listener can map offsets to days.
+  DateTime? _timelineStart;
+  List<DateTime> _days = const [];
+  double _pxPerMinute = 1;
+
+  /// The guide the continuous-axis log line was written
+  /// for (once per guide identity).
+  EpgGuide? _axisLoggedGuide;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.bodyController.addListener(_trackVisibleDay);
+  }
+
+  @override
+  void dispose() {
+    widget.bodyController.removeListener(_trackVisibleDay);
+    super.dispose();
+  }
+
+  /// Maps the vertical scroll position to its day and
+  /// follows it with the selector highlight (and the
+  /// parent's record of the selected day). This never
+  /// moves the scroll position or rebuilds the grid's
+  /// slicing: the grid is one continuous axis.
+  void _trackVisibleDay() {
+    final start = _timelineStart;
+    if (!mounted || start == null || _days.isEmpty) return;
+    if (!widget.bodyController.hasClients) return;
+    final index = epgVisibleDayIndex(
+      widget.bodyController.offset,
+      _pxPerMinute,
+      dayCount: _days.length,
+    );
+    final day = _days[index];
+    if (day == _visibleDay) return;
+    setState(() => _visibleDay = day);
+    widget.onVisibleDay(day);
+    widget.diag(
+      DiagCategory.epgContinuous,
+      'epg continuous: visible day -> ${day.month}/${day.day} '
+      'at offset ${widget.bodyController.offset.round()}',
+    );
+  }
+
+  /// Jumps the continuous axis to [day]: its JST midnight,
+  /// or one hour before now when [day] is today (the same
+  /// landing the initial scroll-to-now uses).
+  void _jumpToDay(DateTime day) {
+    final start = _timelineStart;
+    if (start == null) return;
+    final today = _EpgScreenState._jstDateOf(DateTime.now());
+    final targetInstant = day == today
+        ? DateTime.now().subtract(const Duration(hours: 1))
+        : _EpgScreenState._jstDayStart(day);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.bodyController.hasClients) return;
+      final target = epgTimelineOffsetForInstant(
+        start,
+        targetInstant,
+        _pxPerMinute,
+        totalMinutes: _days.length * epgMinutesPerDay,
+      );
+      final maxExtent = widget.bodyController.position.maxScrollExtent;
+      widget.bodyController.jumpTo(
+        target > maxExtent ? maxExtent : target,
+      );
+      widget.diag(
+        DiagCategory.epgContinuous,
+        'epg continuous: tab jump to ${day.month}/${day.day} '
+        'offset ${target.round()}',
+      );
+    });
+  }
 
   @override
   void didUpdateWidget(_GuideView oldWidget) {
@@ -825,23 +931,47 @@ class _GuideViewState extends State<_GuideView> {
         d,
     ];
     final today = _EpgScreenState._jstDateOf(DateTime.now());
-    final day = selectedDay != null && days.contains(selectedDay)
-        ? selectedDay
-        : (days.contains(today) ? today : days.first);
-    final dayStart = _EpgScreenState._jstDayStart(day);
-    final dayEnd = dayStart.add(const Duration(days: 1));
+    // The continuous axis (plan 189.3): one timeline from
+    // the first day's JST midnight to the last day's end.
+    // The selected day no longer slices the grid; it only
+    // seeds the selector highlight before scrolling starts.
+    final timelineStart = _EpgScreenState._jstDayStart(firstDay);
+    final timelineEnd = timelineStart.add(Duration(days: days.length));
+    final totalMinutes = days.length * epgMinutesPerDay;
+    _timelineStart = timelineStart;
+    _days = days;
+    _pxPerMinute = metrics.pxPerMinute;
+    final day = _visibleDay != null && days.contains(_visibleDay)
+        ? _visibleDay!
+        : (selectedDay != null && days.contains(selectedDay)
+              ? selectedDay
+              : (days.contains(today) ? today : days.first));
+    if (!identical(_axisLoggedGuide, guide)) {
+      _axisLoggedGuide = guide;
+      widget.diag(
+        DiagCategory.epgContinuous,
+        'epg continuous: axis ${days.length} days, '
+        '${guide.services.length} services, '
+        '${guide.eventCount} events, '
+        'start ${timelineStart.toIso8601String()}',
+      );
+    }
 
-    // Initial position: one hour before "now" when today is shown.
-    if (!scrolledToNow && day == today) {
+    // Initial position: one hour before "now" when today
+    // is in range, expressed on the continuous axis.
+    if (!scrolledToNow && days.contains(today)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (bodyController.hasClients) {
-          final now = DateTime.now();
-          final minutes = now.difference(dayStart).inMinutes - 60;
+          final target = epgTimelineOffsetForInstant(
+            timelineStart,
+            DateTime.now().subtract(const Duration(hours: 1)),
+            metrics.pxPerMinute,
+            totalMinutes: totalMinutes,
+          );
           // Clamp to the scrollable range: late in the evening the
           // raw target exceeds the maximum extent, and an out-of-range
           // rest position leaves the grid in a corrected state that
           // does not accept drags cleanly (plan 23).
-          final target = math.max(0, minutes * metrics.pxPerMinute).toDouble();
           bodyController.jumpTo(
             math.min(target, bodyController.position.maxScrollExtent),
           );
@@ -852,7 +982,15 @@ class _GuideViewState extends State<_GuideView> {
 
     return Column(
       children: [
-        _DaySelector(days: days, selected: day, onSelect: onSelectDay),
+        _DaySelector(
+          days: days,
+          selected: day,
+          onSelect: (selected) {
+            setState(() => _visibleDay = selected);
+            onSelectDay(selected);
+            _jumpToDay(selected);
+          },
+        ),
         const Divider(height: 1),
         Expanded(
           child: Row(
@@ -867,6 +1005,9 @@ class _GuideViewState extends State<_GuideView> {
                       child: _TimeRuler(
                         controller: rulerController,
                         metrics: metrics,
+                        timelineStart: timelineStart,
+                        firstDay: firstDay,
+                        dayCount: days.length,
                       ),
                     ),
                   ],
@@ -907,15 +1048,16 @@ class _GuideViewState extends State<_GuideView> {
                               hiddenGenres: hiddenGenres,
                               onWatchEvent: onWatchEvent,
                               onDeleteReserved: onDeleteReserved,
-                              dayStart: dayStart,
-                              dayEnd: dayEnd,
+                              timelineStart: timelineStart,
+                              timelineEnd: timelineEnd,
                               controller: bodyController,
                               gridController: gridController,
                               viewportWidth: constraints.maxWidth,
                               viewportHeight:
                                   constraints.maxHeight - _headerHeight,
                               cache: _cache,
-                              initialWindowStart: !scrolledToNow && day == today
+                              initialWindowStart:
+                                  !scrolledToNow && days.contains(today)
                                   ? DateTime.now().subtract(
                                       const Duration(hours: 2),
                                     )
@@ -1097,36 +1239,119 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
   }
 }
 
-class _TimeRuler extends StatelessWidget {
-  const _TimeRuler({required this.controller, required this.metrics});
+class _TimeRuler extends StatefulWidget {
+  const _TimeRuler({
+    required this.controller,
+    required this.metrics,
+    required this.timelineStart,
+    required this.firstDay,
+    required this.dayCount,
+  });
 
   final ScrollController controller;
   final EpgZoomMetrics metrics;
 
+  /// The continuous axis's start instant (plan 189.3).
+  final DateTime timelineStart;
+
+  /// The JST calendar date of the timeline's first day
+  /// (as UTC fields), for the midnight date labels.
+  final DateTime firstDay;
+  final int dayCount;
+
+  @override
+  State<_TimeRuler> createState() => _TimeRulerState();
+}
+
+class _TimeRulerState extends State<_TimeRuler> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(_TimeRuler oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onScroll);
+      widget.controller.addListener(_onScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final metrics = widget.metrics;
+    final totalHours = widget.dayCount * 24;
     return SingleChildScrollView(
-      controller: controller,
+      controller: widget.controller,
       physics: const NeverScrollableScrollPhysics(),
       child: SizedBox(
-        height: 24 * 60 * metrics.pxPerMinute,
-        child: Stack(
-          children: [
-            for (var hour = 0; hour < 24; hour++)
-              Positioned(
-                top: hour * 60 * metrics.pxPerMinute + 2,
-                left: 0,
-                right: 0,
-                child: Text(
-                  '$hour',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: metrics.timeFontSize,
+        height: totalHours * 60 * metrics.pxPerMinute,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Only the hours near the viewport are built,
+            // like the grid itself: the ruler's height is
+            // the whole timeline, its labels are a window.
+            final offset = widget.controller.hasClients
+                ? widget.controller.offset
+                : 0.0;
+            final windowMinutes = constraints.maxHeight > 0
+                ? constraints.maxHeight / metrics.pxPerMinute
+                : 240.0;
+            var firstHour =
+                (offset / metrics.pxPerMinute / 60).floor() - 1;
+            if (firstHour < 0) firstHour = 0;
+            var lastHour =
+                ((offset / metrics.pxPerMinute + windowMinutes) / 60)
+                        .ceil() +
+                    1;
+            if (lastHour > totalHours) lastHour = totalHours;
+            return Stack(
+              children: [
+                for (var hour = firstHour; hour < lastHour; hour++)
+                  Positioned(
+                    top: hour * 60 * metrics.pxPerMinute + 2,
+                    left: 0,
+                    right: 0,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (hour % 24 == 0)
+                          Text(
+                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).month}/'
+                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).day}',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: metrics.timeFontSize,
+                              fontWeight: FontWeight.bold,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                        Text(
+                          '${hour % 24}',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: metrics.timeFontSize,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1144,8 +1369,8 @@ class _DayGrid extends StatefulWidget {
     required this.hiddenGenres,
     required this.onWatchEvent,
     required this.onDeleteReserved,
-    required this.dayStart,
-    required this.dayEnd,
+    required this.timelineStart,
+    required this.timelineEnd,
     required this.controller,
     required this.gridController,
     required this.viewportWidth,
@@ -1166,8 +1391,11 @@ class _DayGrid extends StatefulWidget {
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
   final Future<void> Function(RecordSchedule schedule) onDeleteReserved;
-  final DateTime dayStart;
-  final DateTime dayEnd;
+  /// The continuous axis's range (plan 189.3): tiles are
+  /// placed by their absolute offset from [timelineStart]
+  /// and clamped only at the axis's ends.
+  final DateTime timelineStart;
+  final DateTime timelineEnd;
   final ScrollController controller;
   final ScrollController gridController;
   final double viewportWidth;
@@ -1227,23 +1455,25 @@ class _DayGridState extends State<_DayGrid> {
     final hiddenGenres = widget.hiddenGenres;
     final onWatchEvent = widget.onWatchEvent;
     final onDeleteReserved = widget.onDeleteReserved;
-    final dayStart = widget.dayStart;
+    final timelineStart = widget.timelineStart;
+    final timelineEnd = widget.timelineEnd;
     final controller = widget.controller;
     final gridController = widget.gridController;
     final viewportWidth = widget.viewportWidth;
     final viewportHeight = widget.viewportHeight;
     final cache = widget.cache;
-    final dayHeight = 24 * 60 * metrics.pxPerMinute;
-    final isToday =
-        _EpgScreenState._jstDateOf(DateTime.now()) ==
-        _EpgScreenState._jstDateOf(dayStart);
-    final nowOffset = isToday
-        ? DateTime.now().difference(dayStart).inMinutes * metrics.pxPerMinute
+    final totalMinutes = timelineEnd.difference(timelineStart).inMinutes;
+    final totalHours = totalMinutes ~/ 60;
+    final timelineHeight = totalMinutes * metrics.pxPerMinute;
+    final now = DateTime.now();
+    final nowOffset =
+        (now.isAfter(timelineStart) && now.isBefore(timelineEnd))
+        ? now.difference(timelineStart).inMinutes * metrics.pxPerMinute
         : null;
     return SingleChildScrollView(
       controller: controller,
       child: SizedBox(
-        height: dayHeight,
+        height: timelineHeight,
         child: Builder(
           builder: (context) {
             // 2D virtualisation (epg_grid_cache.dart):
@@ -1265,7 +1495,7 @@ class _DayGridState extends State<_DayGrid> {
             final windowMinutes = viewportHeight > 0
                 ? viewportHeight / metrics.pxPerMinute
                 : 240.0;
-            final windowStart = dayStart.add(
+            final windowStart = timelineStart.add(
               Duration(minutes: (offsetY / metrics.pxPerMinute - 60).floor()),
             );
             var windowEnd = windowStart.add(
@@ -1282,11 +1512,11 @@ class _DayGridState extends State<_DayGrid> {
             }
             final firstHour = math.max(
               0,
-              effectiveStart.difference(dayStart).inMinutes ~/ 60,
+              effectiveStart.difference(timelineStart).inMinutes ~/ 60,
             );
             final lastHour = math.min(
-              24,
-              (windowEnd.difference(dayStart).inMinutes / 60).ceil(),
+              totalHours,
+              (windowEnd.difference(timelineStart).inMinutes / 60).ceil(),
             );
             return Stack(
               children: [
@@ -1295,7 +1525,19 @@ class _DayGridState extends State<_DayGrid> {
                     top: hour * 60 * metrics.pxPerMinute,
                     left: 0,
                     right: 0,
-                    child: const Divider(height: 1),
+                    // Day boundaries (JST midnights after
+                    // the first day) are drawn stronger
+                    // than the hour lines, so the date
+                    // change reads while scrolling across
+                    // it (plan 189.3).
+                    child: epgIsMidnightHour(hour)
+                        ? Container(
+                            height: 2,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primary.withValues(alpha: 0.6),
+                          )
+                        : const Divider(height: 1),
                   ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1304,11 +1546,17 @@ class _DayGridState extends State<_DayGrid> {
                     for (var i = range.first; i < range.lastExclusive; i++)
                       SizedBox(
                         width: metrics.channelWidth,
-                        height: dayHeight,
+                        height: timelineHeight,
                         child: Stack(
                           children: [
                             for (final event in epgVisibleEvents(
-                              cache.eventsFor(guide, i, services[i], dayStart),
+                              cache.timelineEventsFor(
+                                guide,
+                                i,
+                                services[i],
+                                timelineStart,
+                                timelineEnd,
+                              ),
                               effectiveStart,
                               windowEnd,
                             ))
@@ -1320,7 +1568,8 @@ class _DayGridState extends State<_DayGrid> {
                                 channel: services[i].channel,
                                 channelName: services[i].channel.serviceName,
                                 reg: reg,
-                                dayStart: dayStart,
+                                timelineStart: timelineStart,
+                                totalMinutes: totalMinutes,
                                 suppressed: epgGenreSuppressed(
                                   event.genreLevel1,
                                   hiddenGenres,
@@ -1351,7 +1600,7 @@ class _DayGridState extends State<_DayGrid> {
                 ),
                 if (nowOffset != null &&
                     nowOffset >= 0 &&
-                    nowOffset <= dayHeight)
+                    nowOffset <= timelineHeight)
                   Positioned(
                     top: nowOffset,
                     left: 0,
@@ -1374,7 +1623,8 @@ class _EventTile extends StatelessWidget {
     required this.channel,
     required this.channelName,
     required this.reg,
-    required this.dayStart,
+    required this.timelineStart,
+    required this.totalMinutes,
     required this.suppressed,
     required this.reserved,
     required this.reservedStyle,
@@ -1388,7 +1638,13 @@ class _EventTile extends StatelessWidget {
   final Channel channel;
   final String channelName;
   final RegisteredNasne reg;
-  final DateTime dayStart;
+
+  /// The continuous axis's start and length (plan 189.3):
+  /// the tile is placed by its absolute offset and clamped
+  /// only at the axis's ends, so a midnight-crossing event
+  /// stays one full tile.
+  final DateTime timelineStart;
+  final int totalMinutes;
 
   /// The event's genre is one the viewer marked as not
   /// watched (plan 95): the tile paints as a blank of plain
@@ -1429,10 +1685,15 @@ class _EventTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final startMin = math.max(0, event.start.difference(dayStart).inMinutes);
-    final endMin = math.min(24 * 60, event.end.difference(dayStart).inMinutes);
-    final top = startMin * metrics.pxPerMinute;
-    final height = math.max(10, (endMin - startMin) * metrics.pxPerMinute - 1);
+    final geometry = epgTimelineTileGeometry(
+      timelineStart: timelineStart,
+      eventStart: event.start,
+      eventEnd: event.end,
+      pxPerMinute: metrics.pxPerMinute,
+      totalMinutes: totalMinutes,
+    );
+    final top = geometry.topPx;
+    final height = geometry.heightPx;
     final title = event.title;
     // The title's broadcast marks (字 / 再 / ...), shown
     // as miniature badges on the time line; the title

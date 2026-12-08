@@ -149,6 +149,40 @@ class EpgGridCache {
     });
   }
 
+  DateTime? _timelineStart;
+  DateTime? _timelineEnd;
+  final Map<int, List<EpgEvent>> _timelineEvents = {};
+
+  /// [service]'s events overlapping the continuous
+  /// timeline `[timelineStart, timelineEnd)` (plan 189.3),
+  /// sorted by start. Memoised separately from the per-day
+  /// slices so the two slicings never evict each other.
+  List<EpgEvent> timelineEventsFor(
+    EpgGuide guide,
+    int serviceIndex,
+    EpgServiceGuide service,
+    DateTime timelineStart,
+    DateTime timelineEnd,
+  ) {
+    if (!identical(_guide, guide) ||
+        _timelineStart != timelineStart ||
+        _timelineEnd != timelineEnd) {
+      _guide = guide;
+      _timelineStart = timelineStart;
+      _timelineEnd = timelineEnd;
+      _timelineEvents.clear();
+    }
+    return _timelineEvents.putIfAbsent(serviceIndex, () {
+      final events = [
+        for (final event in service.events)
+          if (event.end.isAfter(timelineStart) &&
+              event.start.isBefore(timelineEnd))
+            event,
+      ]..sort((a, b) => a.start.compareTo(b.start));
+      return events;
+    });
+  }
+
   /// The logo bytes for [serviceId] as a [Uint8List],
   /// converted once per logo map instead of on every
   /// header rebuild.
@@ -172,6 +206,9 @@ class EpgGridCache {
     _guide = null;
     _dayStart = null;
     _dayEvents.clear();
+    _timelineStart = null;
+    _timelineEnd = null;
+    _timelineEvents.clear();
     _logos = null;
     _logoBytes.clear();
   }
