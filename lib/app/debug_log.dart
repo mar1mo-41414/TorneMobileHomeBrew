@@ -39,6 +39,7 @@ class DebugSettings {
       DiagCategory.epgParse,
       DiagCategory.epgContinuous,
       DiagCategory.continuousPlay,
+      DiagCategory.reservation,
     },
   });
 
@@ -122,6 +123,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.epgParse => '番組表パース (isolate)',
   DiagCategory.epgContinuous => '番組表の連続スクロール',
   DiagCategory.continuousPlay => '連続再生 (複数選択)',
+  DiagCategory.reservation => '録画予約 (宛先・録画先の記憶)',
 };
 
 /// Appends diagnostics lines to timestamped files under

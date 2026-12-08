@@ -65,6 +65,12 @@ enum DiagCategory {
   /// titles: queue building, title advances and the playback
   /// rate carried across them (plan 190).
   continuousPlay,
+
+  /// Reservation creation with a selectable target device and
+  /// the per-device recording-destination memory: target
+  /// switches, remembered-destination restores, fallbacks and
+  /// creation outcomes (plan 191).
+  reservation,
 }
 
 /// A category-filtered diagnostics sink handle.

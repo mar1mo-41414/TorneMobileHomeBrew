@@ -28,6 +28,42 @@ const testReg = RegisteredNasne(
   macAddr: '00:11:22:33:44:55',
 );
 
+const testReg2 = RegisteredNasne(
+  host: '192.0.2.11',
+  udn: 'uuid:test2',
+  friendlyName: 'nasne2号機',
+  macAddr: '00:11:22:33:44:66',
+);
+
+/// A device with a registered, mounted external HDD (plan 191
+/// destination-memory tests): the form offers both destinations.
+FakeDeviceInfo externalHddDeviceInfo() => FakeDeviceInfo(
+  hddEntries: const [
+    HddEntry(id: 0, internal: true, mounted: true, registered: true),
+    HddEntry(id: 1, internal: false, mounted: true, registered: true),
+  ],
+  hddInfos: const {
+    0: HddInfo(
+      id: 0,
+      internal: true,
+      format: 'xfs',
+      name: '内蔵HDD',
+      usedBytes: 300000000000,
+      freeBytes: 200000000000,
+      totalBytes: 500000000000,
+    ),
+    1: HddInfo(
+      id: 1,
+      internal: false,
+      format: 'xfs',
+      name: '外付けHDD',
+      usedBytes: 100000000000,
+      freeBytes: 400000000000,
+      totalBytes: 500000000000,
+    ),
+  },
+);
+
 const testChannel = Channel(
   broadcastingType: 2,
   networkId: 30848,
@@ -570,6 +606,8 @@ class Fixture {
     List<RegisteredNasne>? registrations,
     FakeSchedules? schedules,
     FakeDeviceInfo? deviceInfo,
+    this.schedulesByHost,
+    this.deviceInfoByHost,
     this.titles,
     this.playback,
     this.thumbnails,
@@ -593,6 +631,11 @@ class Fixture {
 
   final FakeSchedules schedules;
   final FakeDeviceInfo deviceInfo;
+
+  /// Per-device fakes for multi-device tests (plan 191): a host
+  /// absent from a map falls back to the single-device fakes.
+  final Map<String, FakeSchedules>? schedulesByHost;
+  final Map<String, FakeDeviceInfo>? deviceInfoByHost;
   final InMemoryRegistrationStore store;
 
   /// The app's key-value store, exposed so tests can seed and
@@ -609,10 +652,10 @@ class Fixture {
   final FakeTitles titlesService;
 
   Widget app({AppVariant variant = AppVariant.standard}) {
-    final bundle = DeviceServices(
-      deviceInfo: deviceInfo,
+    DeviceServices bundleFor(RegisteredNasne reg) => DeviceServices(
+      deviceInfo: deviceInfoByHost?[reg.host] ?? deviceInfo,
       settings: FakeSettings(),
-      schedules: schedules,
+      schedules: schedulesByHost?[reg.host] ?? schedules,
       titles: titlesService,
       metadata: FakeMetadata(),
       live: FakeLiveCatalog(),
@@ -623,7 +666,7 @@ class Fixture {
         appVariantProvider.overrideWithValue(variant),
         registrationStoreProvider.overrideWithValue(store),
         keyValueStoreProvider.overrideWithValue(keyValues),
-        deviceServicesProvider.overrideWith((ref, reg) => bundle),
+        deviceServicesProvider.overrideWith((ref, reg) => bundleFor(reg)),
         discoveryServiceProvider.overrideWithValue(FakeDiscovery()),
         registrationServiceProvider.overrideWithValue(FakeRegistration()),
       ],
@@ -760,6 +803,141 @@ void main() {
     expect(fixture.schedules.lastCreated, isNotNull);
     // Back on the list, both reservations are shown.
     expect(find.byType(ListTile), findsNWidgets(2));
+  });
+
+  testWidgets('create form has no target selector with one device', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // One registered device: nothing to choose (plan 191).
+    expect(find.text('予約する nasne'), findsNothing);
+  });
+
+  testWidgets('create can target the other registered nasne', (tester) async {
+    usePhoneSize(tester);
+    final firstSchedules = FakeSchedules();
+    final secondSchedules = FakeSchedules();
+    final fixture = Fixture(
+      registrations: const [testReg, testReg2],
+      schedulesByHost: {
+        testReg.host: firstSchedules,
+        testReg2.host: secondSchedules,
+      },
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('予約する nasne'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('nasne2号機').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    // The reservation landed on the chosen device only, and
+    // its channel/conflict/cap checks ran there (plan 191).
+    expect(secondSchedules.lastCreated, isNotNull);
+    expect(secondSchedules.items, hasLength(2));
+    expect(firstSchedules.lastCreated, isNull);
+    expect(firstSchedules.items, hasLength(1));
+  });
+
+  testWidgets('remembered destination starts the create form', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:test":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // The remembered external choice is the starting value
+    // (plan 191), and the create carries it.
+    expect(find.text('外付け'), findsOneWidget);
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+    expect(fixture.schedules.lastCreated, isNotNull);
+    expect(
+      fixture.schedules.lastCreated!.recordDestinationId,
+      'USBHDD',
+    );
+  });
+
+  testWidgets('changing the destination rewrites the memory', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:test":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('外付け'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('内蔵').last);
+    await pumpFrames(tester);
+
+    expect(
+      await fixture.keyValues.read('record_destinations'),
+      '{"udn:uuid:test":"HDD"}',
+    );
+  });
+
+  testWidgets('another device destination memory does not apply', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:other":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // The memory is per device (plan 191): this unit starts
+    // from the internal HDD, as before.
+    expect(find.text('内蔵'), findsOneWidget);
+    expect(find.text('外付け'), findsNothing);
   });
 
   testWidgets('weekly create flow adds thirteen weekly reservations', (

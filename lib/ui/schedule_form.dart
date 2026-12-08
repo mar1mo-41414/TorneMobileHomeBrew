@@ -13,6 +13,8 @@
 ///    modelled as create-then-delete of the original reservation.
 library;
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -26,6 +28,7 @@ import 'error_messages.dart';
 import 'format.dart';
 import 'schedule_channel_selection.dart';
 import 'schedule_destination.dart';
+import 'schedule_target_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -125,6 +128,22 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   bool _weekly = false;
   int _weeklyCount = defaultWeeklyScheduleCount;
   String _destinationId = recordDestinationInternal;
+
+  /// The device a create targets (plan 191). Starts as the
+  /// device the form was opened for; the target selector (only
+  /// offered on a manual create with several devices
+  /// registered) can move it, and every provider/service the
+  /// create path reads is keyed on this, never on widget.reg
+  /// directly, so the channel table, the reservation cap and
+  /// the conflict check all follow the target.
+  late RegisteredNasne _targetReg;
+
+  /// Whether the viewer has picked a recording destination in
+  /// this form visit. Until they do, the destination follows
+  /// the per-device remembered choice (plan 191, following the
+  /// playback-quality rule of plan 111); a pick here writes
+  /// that memory back.
+  bool _destinationTouched = false;
   // edit fields
   final _condition = TextEditingController();
   final _destination = TextEditingController();
@@ -136,6 +155,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   @override
   void initState() {
     super.initState();
+    _targetReg = widget.reg;
     final original = widget.original;
     if (original != null) {
       _quality = original.desiredQualityMode;
@@ -200,19 +220,19 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
 
   /// The channel list of the band being edited.
   AsyncValue<List<Channel>> _bandChannels() => switch (_selectedBand) {
-    bsBroadcastingType => ref.watch(bsChannelsProvider(widget.reg)),
-    csBroadcastingType => ref.watch(csChannelsProvider(widget.reg)),
-    _ => ref.watch(channelsProvider(widget.reg)),
+    bsBroadcastingType => ref.watch(bsChannelsProvider(_targetReg)),
+    csBroadcastingType => ref.watch(csChannelsProvider(_targetReg)),
+    _ => ref.watch(channelsProvider(_targetReg)),
   };
 
   void _invalidateBandChannels() {
     switch (_selectedBand) {
       case bsBroadcastingType:
-        ref.invalidate(bsChannelsProvider(widget.reg));
+        ref.invalidate(bsChannelsProvider(_targetReg));
       case csBroadcastingType:
-        ref.invalidate(csChannelsProvider(widget.reg));
+        ref.invalidate(csChannelsProvider(_targetReg));
       default:
-        ref.invalidate(channelsProvider(widget.reg));
+        ref.invalidate(channelsProvider(_targetReg));
     }
   }
 
@@ -222,11 +242,33 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     // channels (plan 169), like the programme guide; a form that
     // already targets CS (an EPG prefill, a time change) keeps
     // its segment regardless.
-    final csChannels = ref.watch(csChannelsProvider(widget.reg)).value;
+    final csChannels = ref.watch(csChannelsProvider(_targetReg)).value;
     final showCs =
         (csChannels != null && csChannels.isNotEmpty) ||
         _selectedBand == csBroadcastingType;
-    final hddDetails = ref.watch(hddDetailsProvider(widget.reg)).value;
+    final hddDetails = ref.watch(hddDetailsProvider(_targetReg)).value;
+    // Target-device selector (plan 191): only a manual create
+    // with several devices registered offers it; a single
+    // device, an EPG prefill and the time-change form keep the
+    // form exactly as before (see schedule_target_policy.dart).
+    final registrations =
+        ref.watch(registrationsProvider).value ?? [widget.reg];
+    final displayNames = ref.watch(nasneDisplayNamesProvider);
+    final showTargetSelector = canSelectReservationTarget(
+      registrationCount: registrations.length,
+      isCreate: widget.mode == ScheduleFormMode.create,
+      hasPrefill: widget.prefill != null,
+    );
+    // The destination the form shows (plan 191): the target's
+    // remembered choice until the viewer picks one here; an
+    // existing reservation being time-changed keeps its own
+    // destination instead of the memory.
+    final shownDestination = widget.original == null && !_destinationTouched
+        ? initialRecordDestination(
+            ref.watch(recordDestinationMemoryProvider),
+            _targetReg,
+          )
+        : _destinationId;
     final externalAvailable =
         hddDetails != null &&
         externalDestinationAvailable([for (final d in hddDetails) d.entry]);
@@ -264,6 +306,44 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
             padding: EdgeInsets.only(bottom: 12),
             child: Text('時刻の変更は、元の予約を削除して新しい予約を作成することで行います。'),
           ),
+        if (showTargetSelector) ...[
+          DropdownButtonFormField<String>(
+            key: ValueKey('schedule-target-${_targetReg.host}'),
+            initialValue: _targetReg.host,
+            decoration: const InputDecoration(labelText: '予約する nasne'),
+            items: [
+              for (final r in registrations)
+                DropdownMenuItem(
+                  value: r.host,
+                  child: Text(resolveNasneDisplayName(r, displayNames)),
+                ),
+            ],
+            onChanged: (host) {
+              final next = resolveReservationTarget(
+                registrations,
+                host,
+                _targetReg,
+              );
+              if (!reservationTargetChanged(next, _targetReg)) return;
+              setState(() {
+                _targetReg = next;
+                // The channel table belongs to the target: a
+                // channel picked on the previous device has no
+                // meaning on this one, so the selection restarts
+                // (the band segment stays — it is a band, not a
+                // channel). The destination restarts from the
+                // new target's remembered choice.
+                _selectedChannelKey = null;
+                _destinationTouched = false;
+              });
+              ref.read(diagLogProvider)(
+                DiagCategory.reservation,
+                'reservation target switched: host=${next.host}',
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+        ],
         SegmentedButton<int>(
           segments: [
             const ButtonSegment<int>(
@@ -354,7 +434,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         _qualityField(),
         if (externalAvailable) ...[
           const SizedBox(height: 16),
-          _destinationField(),
+          _destinationField(shownDestination),
         ],
         SwitchListTile(
           title: const Text('優先フラグ'),
@@ -444,12 +524,19 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     );
   }
 
-  Widget _destinationField() {
+  Widget _destinationField(String shownDestination) {
     // Offered only while an external HDD is registered and
     // mounted; without one the form stays internal-only, as
     // before (see externalDestinationAvailable).
     return DropdownButtonFormField<String>(
-      initialValue: _destinationId,
+      // The key carries the target and the shown value: when
+      // either changes (a target switch, the remembered value
+      // landing), the field is rebuilt around the new initial
+      // value instead of keeping the previous device's pick.
+      key: ValueKey(
+        'schedule-destination-${_targetReg.host}-$shownDestination',
+      ),
+      initialValue: shownDestination,
       decoration: const InputDecoration(labelText: '録画先'),
       items: [
         for (final id in const [
@@ -458,23 +545,69 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         ])
           DropdownMenuItem(value: id, child: Text(recordDestinationLabel(id))),
       ],
-      onChanged: (v) => setState(() => _destinationId = v ?? _destinationId),
+      onChanged: (v) {
+        if (v == null) return;
+        setState(() {
+          _destinationId = v;
+          _destinationTouched = true;
+        });
+        // A pick here is the target device's new remembered
+        // choice (plan 191 / plan 111 rule: a change updates
+        // the saved value).
+        unawaited(
+          ref
+              .read(recordDestinationMemoryProvider.notifier)
+              .remember(_targetReg, v),
+        );
+        ref.read(diagLogProvider)(
+          DiagCategory.reservation,
+          'record destination remembered: host=${_targetReg.host} '
+          'destination=$v',
+        );
+      },
     );
+  }
+
+  /// The destination selection a create carries before the
+  /// availability clamp: the viewer's pick in this visit, else
+  /// the target's remembered choice, else — for a time change —
+  /// the original reservation's own destination.
+  String get _selectedDestination {
+    if (widget.original == null && !_destinationTouched) {
+      return initialRecordDestination(
+        ref.read(recordDestinationMemoryProvider),
+        _targetReg,
+      );
+    }
+    return _destinationId;
+  }
+
+  /// The target suffix for reports when several devices are
+  /// registered, else empty: with one device the target is
+  /// obvious and reports stay as before (plan 191).
+  String get _targetReportSuffix {
+    final registrations = ref.read(registrationsProvider).value;
+    if (registrations == null || registrations.length < 2) return '';
+    final name = resolveNasneDisplayName(
+      _targetReg,
+      ref.read(nasneDisplayNamesProvider),
+    );
+    return '（宛先: $name）';
   }
 
   /// Whether an external HDD is currently known to be registered
   /// and mounted; false while the HDD list is loading or failed.
   bool get _externalAvailableNow {
-    final details = ref.read(hddDetailsProvider(widget.reg)).value;
+    final details = ref.read(hddDetailsProvider(_targetReg)).value;
     if (details == null) return false;
     return externalDestinationAvailable([for (final d in details) d.entry]);
   }
 
   List<Channel> _channelsForBand(int band) {
     final value = switch (band) {
-      bsBroadcastingType => ref.read(bsChannelsProvider(widget.reg)).value,
-      csBroadcastingType => ref.read(csChannelsProvider(widget.reg)).value,
-      _ => ref.read(channelsProvider(widget.reg)).value,
+      bsBroadcastingType => ref.read(bsChannelsProvider(_targetReg)).value,
+      csBroadcastingType => ref.read(csChannelsProvider(_targetReg)).value,
+      _ => ref.read(channelsProvider(_targetReg)).value,
     };
     return value ?? const <Channel>[];
   }
@@ -559,15 +692,26 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
       // The landing drive follows this value (plan 89.12), so
       // it carries the form's destination choice, clamped to
       // the internal HDD when the external one is not (or is
-      // no longer) available.
+      // no longer) available. The choice itself is the pick
+      // made here or the target's remembered one (plan 191);
+      // the clamp never writes the memory back, so a drive
+      // that is only temporarily absent does not erase it.
       recordDestinationId: effectiveRecordDestination(
-        _destinationId,
+        _selectedDestination,
         externalAvailable: _externalAvailableNow,
       ),
     );
+    if (_selectedDestination == recordDestinationExternal &&
+        candidate.recordDestinationId == recordDestinationInternal) {
+      ref.read(diagLogProvider)(
+        DiagCategory.reservation,
+        'remembered external destination unavailable on target; '
+        'creating on internal: host=${_targetReg.host}',
+      );
+    }
 
     setState(() => _saving = true);
-    final services = ref.read(deviceServicesProvider(widget.reg));
+    final services = ref.read(deviceServicesProvider(_targetReg));
     try {
       if (weekly) {
         await _saveWeekly(services.schedules, candidate);
@@ -601,10 +745,15 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
       showSnack(context, userMessageForError(e));
       return;
     }
-    ref.invalidate(schedulesProvider(widget.reg));
+    ref.invalidate(schedulesProvider(_targetReg));
+    ref.read(diagLogProvider)(
+      DiagCategory.reservation,
+      'reservation created: host=${_targetReg.host} '
+      'destination=${candidate.recordDestinationId} weekly=$weekly',
+    );
     if (!mounted) return;
     Navigator.of(context).pop();
-    showSnack(context, '予約を作成しました');
+    showSnack(context, '予約を作成しました$_targetReportSuffix');
   }
 
   Future<void> _saveWeekly(
@@ -624,7 +773,8 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
             '予約は最大 $maxRecordSchedules 件までです。現在 ${plan.existingCount} 件、'
             '追加予定は ${plan.toCreate.length} 件'
             '${plan.duplicates.isEmpty ? '' : '（すでに同じ予約がある ${plan.duplicates.length} 回分を除く）'}'
-            'のため、作成しませんでした。回数を減らすか、既存の予約を削除してください。',
+            'のため、作成しませんでした$_targetReportSuffix。'
+            '回数を減らすか、既存の予約を削除してください。',
       );
       return;
     }
@@ -641,7 +791,14 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     }
 
     final result = await createWeeklySchedules(service, plan);
-    ref.invalidate(schedulesProvider(widget.reg));
+    ref.invalidate(schedulesProvider(_targetReg));
+    ref.read(diagLogProvider)(
+      DiagCategory.reservation,
+      'weekly reservations on target: host=${_targetReg.host} '
+      'created=${result.created.length} '
+      'skipped=${result.skippedDuplicates.length} '
+      'complete=${result.isComplete}',
+    );
     if (!mounted) return;
     if (!result.isComplete) {
       setState(() => _saving = false);
@@ -650,7 +807,8 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         title: '毎週予約を一部作成できませんでした',
         message:
             '新規作成 ${result.created.length} 件、'
-            'すでに同じ予約があるため省略 ${result.skippedDuplicates.length} 件です。\n'
+            'すでに同じ予約があるため省略 ${result.skippedDuplicates.length} 件です'
+            '$_targetReportSuffix。\n'
             '${formatDateTimeWithWeekdayJst(failed.start)} の回で失敗しました'
             '（${userMessageForError(result.error!)}）。'
             '残り ${result.notAttempted.length} 件は作成していません。\n'
@@ -663,9 +821,10 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     showSnack(
       context,
       result.created.isEmpty
-          ? '同じ予約がすでにあるため、新規作成はありませんでした'
+          ? '同じ予約がすでにあるため、新規作成はありませんでした$_targetReportSuffix'
           : '毎週予約を作成しました（新規 ${result.created.length} 件'
-                '${result.skippedDuplicates.isEmpty ? '' : '、既存のため省略 ${result.skippedDuplicates.length} 件'}）',
+                '${result.skippedDuplicates.isEmpty ? '' : '、既存のため省略 ${result.skippedDuplicates.length} 件'}）'
+                '$_targetReportSuffix',
     );
   }
 

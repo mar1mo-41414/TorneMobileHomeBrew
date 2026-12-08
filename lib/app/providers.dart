@@ -16,6 +16,7 @@ import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_deinterlace_policy.dart';
+import '../ui/schedule_destination.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
 import 'background_session_notifier.dart';
@@ -341,6 +342,57 @@ class PlaybackQualityNotifier extends Notifier<PlaybackQuality> {
 final playbackQualityProvider =
     NotifierProvider<PlaybackQualityNotifier, PlaybackQuality>(
       PlaybackQualityNotifier.new,
+    );
+
+/// The viewer's recording-destination (internal / external HDD)
+/// choice, remembered per device (plan 191). The meaning follows
+/// the playback-quality memory (plan 111): the saved value is the
+/// next form's starting value, and changing the choice in the
+/// form writes the saved value back. The memory is keyed by
+/// device (see [nasneDisplayNameKey]) because HDD identities
+/// differ per unit — one global value could point at a drive
+/// another unit does not have. The whole map lives in its own
+/// key-value entry, apart from the registration records, so a
+/// corrupt value degrades to "no memory" and can never erase a
+/// registration. The restore is guarded like the other settings
+/// notifiers: a choice made before the stored value lands is
+/// never overwritten by it.
+class RecordDestinationMemoryNotifier extends Notifier<Map<String, String>> {
+  static const _key = 'record_destinations';
+  bool _dirty = false;
+
+  @override
+  Map<String, String> build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final restored = parseRecordDestinationMemory(raw);
+      if (restored.isNotEmpty) state = restored;
+    });
+    return const {};
+  }
+
+  /// Remembers [destinationId] as [reg]'s starting destination
+  /// and persists the whole map. Values that are not a
+  /// destination id are ignored (never stored).
+  Future<void> remember(RegisteredNasne reg, String destinationId) async {
+    if (!isRecordDestinationId(destinationId)) return;
+    final key = nasneDisplayNameKey(reg);
+    if (state[key] == destinationId) return;
+    final next = {...state, key: destinationId};
+    _dirty = true;
+    state = Map.unmodifiable(next);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeRecordDestinationMemory(next));
+  }
+}
+
+final recordDestinationMemoryProvider =
+    NotifierProvider<RecordDestinationMemoryNotifier, Map<String, String>>(
+      RecordDestinationMemoryNotifier.new,
     );
 
 /// The viewer's playback buffer choice (plan 126): how much
