@@ -592,9 +592,14 @@ final backgroundIdleReleaseMinutesProvider =
 /// The viewer's video decode mode (plan 139): how much of the
 /// video decoding mpv may hand to the device's hardware
 /// decoder (see ui/player_hwdec_policy.dart for the modes and
-/// the failure they answer). The state is a VideoHwdecMode;
-/// auto — nothing stored — leaves mpv's and media_kit_video's
-/// defaults exactly as they were. The player screen snapshots
+/// the failure they answer). The state is a VideoHwdecMode.
+/// Nothing stored means the variant's starting mode
+/// (ui/player_hwdec_policy.dart, plan 193): auto for the
+/// standard edition — which leaves mpv's and media_kit_video's
+/// defaults exactly as they were — and full software for the
+/// TV edition's first run. A stored value always wins over
+/// the starting mode, exactly as stored, and the restore
+/// never writes anything back. The player screen snapshots
 /// the value as it opens, so a change applies from the next
 /// playback.
 class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
@@ -602,12 +607,16 @@ class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
 
   @override
   VideoHwdecMode build() {
+    final variant = ref.watch(appVariantProvider);
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      // Nothing stored: keep the variant's starting mode.
+      // Only an actually stored value replaces it.
+      if (value == null || !ref.mounted) return;
       state = parseVideoHwdecMode(value);
     });
-    return VideoHwdecMode.auto;
+    return defaultVideoHwdecMode(isTv: variant.isTv);
   }
 
   Future<void> set(VideoHwdecMode mode) async {
