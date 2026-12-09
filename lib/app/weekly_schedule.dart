@@ -171,6 +171,26 @@ class WeeklySchedulePlan {
   final int existingCount;
 
   bool get exceedsCap => existingCount + toCreate.length > maxRecordSchedules;
+
+  /// A copy of this plan in which every candidate the user
+  /// was warned about — and chose to create anyway — carries
+  /// priorityFlag 1: the device refuses an overlapping create
+  /// with Fault 830 unless the flag is set (plan 196 / 197).
+  /// Candidates without conflicts keep the flag they were
+  /// built with, as do the skipped duplicates.
+  WeeklySchedulePlan withConflictPriority() {
+    final conflicted = {for (final c in conflicts) c.candidate};
+    if (conflicted.isEmpty) return this;
+    NewRecordSchedule map(NewRecordSchedule c) =>
+        conflicted.contains(c) ? c.copyWith(priorityFlag: 1) : c;
+    return WeeklySchedulePlan(
+      candidates: [for (final c in candidates) map(c)],
+      duplicates: duplicates,
+      toCreate: [for (final c in toCreate) map(c)],
+      conflicts: conflicts,
+      existingCount: existingCount,
+    );
+  }
 }
 
 /// Reads every reservation, paging past the service's 50-item page.

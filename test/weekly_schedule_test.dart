@@ -36,6 +36,47 @@ NewRecordSchedule _candidate(DateTime start, {int eventId = 42}) =>
       eventId: eventId,
     );
 
+void _withConflictPriorityGroup() {
+  group('WeeklySchedulePlan.withConflictPriority (plan 197)', () {
+    test('only the conflicted candidates gain priorityFlag 1', () {
+      final base = DateTime.parse('2026-12-14T21:00:00+09:00');
+      final plain = _candidate(base);
+      final conflicted = _candidate(base.add(const Duration(days: 7)));
+      final duplicate = _candidate(base.add(const Duration(days: 14)));
+      final plan = WeeklySchedulePlan(
+        candidates: [plain, conflicted, duplicate],
+        duplicates: [duplicate],
+        toCreate: [plain, conflicted],
+        conflicts: [
+          WeeklyScheduleConflict(
+            candidate: conflicted,
+            conflicts: [_schedule('900', base)],
+          ),
+        ],
+        existingCount: 3,
+      );
+      final mapped = plan.withConflictPriority();
+      expect(mapped.toCreate[0].priorityFlag, 0);
+      expect(mapped.toCreate[1].priorityFlag, 1);
+      expect(mapped.duplicates.single.priorityFlag, 0);
+      expect(mapped.existingCount, 3);
+      // The original plan is untouched.
+      expect(plan.toCreate[1].priorityFlag, 0);
+    });
+
+    test('a plan without conflicts is returned unchanged', () {
+      final plan = WeeklySchedulePlan(
+        candidates: const [],
+        duplicates: const [],
+        toCreate: const [],
+        conflicts: const [],
+        existingCount: 0,
+      );
+      expect(identical(plan.withConflictPriority(), plan), isTrue);
+    });
+  });
+}
+
 class _FakeSchedules implements ScheduleService {
   _FakeSchedules([List<RecordSchedule>? initial]) : items = [...?initial];
 
@@ -104,6 +145,7 @@ class _FakeSchedules implements ScheduleService {
 }
 
 void main() {
+  _withConflictPriorityGroup();
   final first = DateTime.utc(2026, 12, 7, 12);
 
   group('weekly candidates', () {

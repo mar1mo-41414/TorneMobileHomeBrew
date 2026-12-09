@@ -1161,6 +1161,29 @@ void main() {
     await tester.tap(find.text('このまま作成'));
     await pumpFrames(tester);
     expect(fixture.schedules.items, hasLength(2));
+    // Proceeding past the conflict warning sends the create
+    // with priorityFlag 1: the device refuses an overlapping
+    // create with Fault 830 without it (plan 196 / 197).
+    expect(fixture.schedules.lastCreated!.priorityFlag, 1);
+  });
+
+  testWidgets('create without a conflict keeps the form priority flag', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    expect(fixture.schedules.items, hasLength(2));
+    expect(fixture.schedules.lastCreated!.priorityFlag, 0);
   });
 
   testWidgets('delete flow removes the reservation', (tester) async {

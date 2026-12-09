@@ -739,6 +739,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
             if (c.id != original.id) c,
         ];
       }
+      var toCreate = candidate;
       if (conflicts.isNotEmpty) {
         if (!mounted) return;
         final proceed = await _showConflictWarning(conflicts, _knownChannels());
@@ -746,8 +747,14 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
           setState(() => _saving = false);
           return;
         }
+        // Creating anyway over the existing reservations:
+        // the create goes out with priorityFlag 1, without
+        // which the device refuses an overlapping create
+        // with Fault 830 (plan 196 / 197). A create that met
+        // no conflict keeps the form's own flag.
+        toCreate = candidate.copyWith(priorityFlag: 1);
       }
-      await services.schedules.createSchedule(candidate);
+      await services.schedules.createSchedule(toCreate);
       if (widget.mode == ScheduleFormMode.timeChange && original != null) {
         await services.schedules.deleteSchedule(original.id);
       }
@@ -772,7 +779,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
     ScheduleService service,
     NewRecordSchedule candidate,
   ) async {
-    final plan = await planWeeklySchedules(
+    var plan = await planWeeklySchedules(
       service,
       weeklyScheduleCandidates(candidate, _weeklyCount),
     );
@@ -800,6 +807,11 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         setState(() => _saving = false);
         return;
       }
+      // Creating anyway over the warned-about weeks: those
+      // candidates go out with priorityFlag 1, without which
+      // the device refuses an overlapping create with
+      // Fault 830 (plan 196 / 197).
+      plan = plan.withConflictPriority();
     }
 
     final result = await createWeeklySchedules(service, plan);
