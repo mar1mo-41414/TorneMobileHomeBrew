@@ -15,6 +15,7 @@ import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/variant.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/main.dart';
+import 'package:tmhb/ui/schedule_form.dart';
 import 'package:tmhb/ui/titles_screen.dart';
 
 // ---------------------------------------------------------------------------
@@ -651,7 +652,7 @@ class Fixture {
   final bool titlesProgressive;
   final FakeTitles titlesService;
 
-  Widget app({AppVariant variant = AppVariant.standard}) {
+  Widget _scope(Widget child, AppVariant variant) {
     DeviceServices bundleFor(RegisteredNasne reg) => DeviceServices(
       deviceInfo: deviceInfoByHost?[reg.host] ?? deviceInfo,
       settings: FakeSettings(),
@@ -670,9 +671,18 @@ class Fixture {
         discoveryServiceProvider.overrideWithValue(FakeDiscovery()),
         registrationServiceProvider.overrideWithValue(FakeRegistration()),
       ],
-      child: const TmhbApp(),
+      child: child,
     );
   }
+
+  Widget app({AppVariant variant = AppVariant.standard}) =>
+      _scope(const TmhbApp(), variant);
+
+  /// A bare page under the same overrides, for flows the shell
+  /// navigation does not reach directly in tests (plan 194:
+  /// the programme-guide reservation form).
+  Widget formApp(Widget page, {AppVariant variant = AppVariant.standard}) =>
+      _scope(MaterialApp(home: page), variant);
 }
 
 void usePhoneSize(WidgetTester tester) {
@@ -858,6 +868,53 @@ void main() {
     expect(secondSchedules.items, hasLength(2));
     expect(firstSchedules.lastCreated, isNull);
     expect(firstSchedules.items, hasLength(1));
+  });
+
+  testWidgets('EPG reservation can target the other registered nasne', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final firstSchedules = FakeSchedules();
+    final secondSchedules = FakeSchedules();
+    final fixture = Fixture(
+      registrations: const [testReg, testReg2],
+      schedulesByHost: {
+        testReg.host: firstSchedules,
+        testReg2.host: secondSchedules,
+      },
+    );
+    final event = EpgEvent(
+      eventId: 0x1234,
+      start: DateTime.parse('2027-01-01T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'テスト番組',
+    );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The guide form offers the target selector too (plan 194).
+    expect(find.text('番組を予約'), findsOneWidget);
+    expect(find.text('予約する nasne'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('nasne2号機').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    // The reservation landed on the chosen device only. Both
+    // units carry the same broadcast service in this fixture,
+    // so the prefill's event id carries over (plan 194).
+    expect(secondSchedules.lastCreated, isNotNull);
+    expect(secondSchedules.lastCreated!.eventId, 0x1234);
+    expect(firstSchedules.lastCreated, isNull);
   });
 
   testWidgets('remembered destination starts the create form', (

@@ -130,12 +130,13 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   String _destinationId = recordDestinationInternal;
 
   /// The device a create targets (plan 191). Starts as the
-  /// device the form was opened for; the target selector (only
-  /// offered on a manual create with several devices
-  /// registered) can move it, and every provider/service the
-  /// create path reads is keyed on this, never on widget.reg
-  /// directly, so the channel table, the reservation cap and
-  /// the conflict check all follow the target.
+  /// device the form was opened for; the target selector
+  /// (offered on a create with several devices registered,
+  /// including an EPG prefill since plan 194) can move it, and
+  /// every provider/service the create path reads is keyed on
+  /// this, never on widget.reg directly, so the channel table,
+  /// the reservation cap and the conflict check all follow
+  /// the target.
   late RegisteredNasne _targetReg;
 
   /// Whether the viewer has picked a recording destination in
@@ -247,10 +248,11 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         (csChannels != null && csChannels.isNotEmpty) ||
         _selectedBand == csBroadcastingType;
     final hddDetails = ref.watch(hddDetailsProvider(_targetReg)).value;
-    // Target-device selector (plan 191): only a manual create
-    // with several devices registered offers it; a single
-    // device, an EPG prefill and the time-change form keep the
-    // form exactly as before (see schedule_target_policy.dart).
+    // Target-device selector (plan 191 / 194): a create with
+    // several devices registered offers it, including one
+    // prefilled from the programme guide; a single device and
+    // the time-change form keep the form exactly as before
+    // (see schedule_target_policy.dart).
     final registrations =
         ref.watch(registrationsProvider).value ?? [widget.reg];
     final displayNames = ref.watch(nasneDisplayNamesProvider);
@@ -331,8 +333,13 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
                 // channel picked on the previous device has no
                 // meaning on this one, so the selection restarts
                 // (the band segment stays — it is a band, not a
-                // channel). The destination restarts from the
-                // new target's remembered choice.
+                // channel). For an EPG prefill the restart
+                // re-resolves against the target's table: the
+                // same broadcast service is picked automatically
+                // (and keeps the event id), anything else leaves
+                // the choice to the viewer (plan 194). The
+                // destination restarts from the new target's
+                // remembered choice.
                 _selectedChannelKey = null;
                 _destinationTouched = false;
               });
@@ -664,9 +671,14 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
       return;
     }
     final prefill = widget.prefill;
+    // The event id is kept only while the created reservation
+    // is for the prefill's own broadcast service — on the
+    // source device or, after a target switch (plan 194), on a
+    // target whose channel table carries the same service. A
+    // channel picked differently drops it, so an event is
+    // never associated with another service.
     final samePrefillChannel =
-        prefill != null &&
-        scheduleChannelKey(prefill.channel) == scheduleChannelKey(channel);
+        prefill != null && sameBroadcastService(prefill.channel, channel);
     // A weekly series is time-based after the first occurrence. If
     // the user changed the selected programme's start or duration,
     // even the first occurrence must not keep that programme's event

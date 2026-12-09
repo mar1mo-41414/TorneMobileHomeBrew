@@ -61,10 +61,18 @@ void main() {
       );
     });
 
-    test('an EPG prefill never offers it (channel/event are source-bound)', () {
+    test('an EPG prefill also offers it (plan 194)', () {
       expect(
         canSelectReservationTarget(
           registrationCount: 2,
+          isCreate: true,
+          hasPrefill: true,
+        ),
+        isTrue,
+      );
+      expect(
+        canSelectReservationTarget(
+          registrationCount: 1,
           isCreate: true,
           hasPrefill: true,
         ),
@@ -103,6 +111,46 @@ void main() {
       );
       expect(resolveReservationTarget([regA, regB], null, regC), regA);
       expect(resolveReservationTarget(const [], null, regC), regC);
+    });
+  });
+
+  group('sameBroadcastService', () {
+    const base = Channel(
+      broadcastingType: 3,
+      networkId: 4,
+      transportStreamId: 18227,
+      serviceId: 244,
+      serviceType: 1,
+      channelNumber: 244,
+      serviceName: 'BS',
+    );
+
+    test('the full SI identity must match', () {
+      expect(sameBroadcastService(base, base), isTrue);
+      Channel variant({
+        int? broadcastingType,
+        int? networkId,
+        int? transportStreamId,
+        int? serviceId,
+      }) => Channel(
+        broadcastingType: broadcastingType ?? base.broadcastingType,
+        networkId: networkId ?? base.networkId,
+        transportStreamId: transportStreamId ?? base.transportStreamId,
+        serviceId: serviceId ?? base.serviceId,
+        serviceType: 1,
+        channelNumber: 244,
+        serviceName: 'BS',
+      );
+      expect(sameBroadcastService(base, variant(serviceId: 245)), isFalse);
+      expect(
+        sameBroadcastService(base, variant(transportStreamId: 12345)),
+        isFalse,
+      );
+      expect(sameBroadcastService(base, variant(networkId: 5)), isFalse);
+      expect(
+        sameBroadcastService(base, variant(broadcastingType: 2)),
+        isFalse,
+      );
     });
   });
 

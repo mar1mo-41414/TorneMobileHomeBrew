@@ -7,17 +7,24 @@
 /// the pure part: when the selector is offered at all, and how
 /// a chosen host resolves back to a registration.
 ///
-/// Scope decisions (plan 191):
+/// Scope decisions (plan 191, extended by plan 194):
 ///  * Manual create — including the weekly batch built on it —
 ///    may target any registered device. Every check that
 ///    follows (the target's channel table, its 100-reservation
 ///    cap, its conflict list) runs against the target, because
 ///    the form reads all of them through the target device.
-///  * A create prefilled from the programme guide may NOT
-///    switch: the prefill's channel and event id belong to the
-///    device the guide was fetched from, and another unit's
-///    channel table cannot be assumed to carry the same
-///    service, so the correspondence would be invented.
+///  * A create prefilled from the programme guide may also
+///    switch (plan 194, viewer request on +66): the prefill's
+///    channel and event id are broadcast-side SI identifiers
+///    (network / TS / service / event), not device state, so
+///    they carry to another unit exactly when that unit's
+///    channel table carries the same service — the form
+///    re-resolves the prefill channel against the target's
+///    table (see [sameBroadcastService]) and the event id is
+///    kept only while the resolved channel is that same
+///    service. When the target does not carry it, the viewer
+///    picks one of the target's channels and the reservation
+///    becomes a time-based one on the target.
 ///  * Edit / time-change never switch: the reservation already
 ///    exists on its device.
 ///  * With a single registered device there is nothing to
@@ -27,11 +34,26 @@ library;
 import '../core/core.dart';
 
 /// Whether the create form offers the target-device selector.
+/// [hasPrefill] no longer excludes the selector (plan 194);
+/// it stays in the signature so call sites keep naming which
+/// form they are.
 bool canSelectReservationTarget({
   required int registrationCount,
   required bool isCreate,
   required bool hasPrefill,
-}) => isCreate && !hasPrefill && registrationCount >= 2;
+}) => isCreate && registrationCount >= 2;
+
+/// True when [a] and [b] name the same broadcast service: the
+/// full SI identity (band, network, TS, service) the channel
+/// selection keys on. A programme-guide prefill carries to a
+/// different device only across this equality; a service that
+/// merely shares a serviceId on another TS is a different
+/// service (plan 194, following the BS regression rule).
+bool sameBroadcastService(Channel a, Channel b) =>
+    a.broadcastingType == b.broadcastingType &&
+    a.networkId == b.networkId &&
+    a.transportStreamId == b.transportStreamId &&
+    a.serviceId == b.serviceId;
 
 /// The registration a [host] selection names, or [fallback]
 /// when the host is null or no longer registered (a device
