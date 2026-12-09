@@ -1,6 +1,7 @@
 /// ScheduleService implementation over UPnP SOAP XSRS (plan 12.3).
 library;
 
+import '../diagnostics.dart';
 import '../endpoints.dart';
 import '../errors.dart';
 import '../models/schedule.dart';
@@ -8,14 +9,51 @@ import '../parsing/xsrs.dart';
 import '../transport/soap_transport.dart';
 import 'interfaces.dart';
 
+/// The event id element of a listed reservation's
+/// desiredMatchingID, or null when the value does not parse.
+/// The listed form is the server-normalised four elements
+/// (`0x<network>,0x<ts>,0x<service>,0x<event>`); the send form
+/// (`,,0x<network>,0x<event>`) ends in the same element, so the
+/// last element decides in both shapes.
+int? scheduleEventIdOf(String desiredMatchingId) {
+  final last = desiredMatchingId.split(',').last.trim();
+  if (last.isEmpty) return null;
+  try {
+    return last.startsWith('0x') || last.startsWith('0X')
+        ? int.parse(last.substring(2), radix: 16)
+        : int.parse(last);
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Ids of the manual-reservation zombies in [schedules]
+/// (plan 74.7 / 194): a manual reservation (event id 0) stays
+/// listed after its broadcast ends, and while one remains the
+/// device answers every X_CreateRecordSchedule with Fault 830.
+/// EPG-linked reservations are removed by the device itself,
+/// and a manual reservation that is still airing or in the
+/// future is a live reservation, not a zombie — neither is
+/// ever returned here.
+List<String> expiredManualScheduleIds(
+  List<RecordSchedule> schedules,
+  DateTime now,
+) => [
+  for (final s in schedules)
+    if (scheduleEventIdOf(s.desiredMatchingId) == 0 && !s.end.isAfter(now))
+      s.id,
+];
+
 class SoapScheduleService implements ScheduleService {
   SoapScheduleService({
     required this._soap,
     required this._controlUrl,
-  });
+    DiagLog? diagLog,
+  }) : _diag = diagLog ?? const DiagLog.none();
 
   final SoapTransport _soap;
   final Uri _controlUrl;
+  final DiagLog _diag;
 
   static const String _serviceType =
       'urn:schemas-xsrs-org:service:X_ScheduledRecording:2';
@@ -59,6 +97,37 @@ class SoapScheduleService implements ScheduleService {
 
   @override
   Future<String> createSchedule(NewRecordSchedule schedule) async {
+    try {
+      return await _createOnce(schedule);
+    } on NasneError catch (e) {
+      // Fault 830 is the manual-reservation zombie rule
+      // (plan 74.7 / 194): an ended manual reservation stays
+      // listed and blocks every further create until it is
+      // deleted. Remove exactly those leftovers and retry
+      // once. An 830 with no zombie listed is a different
+      // failure and propagates unchanged, as does any other
+      // fault.
+      if (e.category != NasneErrorCategory.soapFault || e.code != '830') {
+        rethrow;
+      }
+      final zombies = expiredManualScheduleIds(
+        await _listAllSchedules(),
+        DateTime.now(),
+      );
+      if (zombies.isEmpty) rethrow;
+      for (final id in zombies) {
+        await deleteSchedule(id);
+      }
+      _diag(
+        DiagCategory.reservation,
+        'create blocked by Fault 830; removed expired manual '
+        'reservations ${zombies.join(',')} and retrying',
+      );
+      return _createOnce(schedule);
+    }
+  }
+
+  Future<String> _createOnce(NewRecordSchedule schedule) async {
     final elements = buildXsrsDocument(buildCreateItemXml(schedule));
     final resp = await _call('X_CreateRecordSchedule', {'Elements': elements});
     final rawId = resp.values['RecordScheduleID'];
@@ -70,6 +139,32 @@ class SoapScheduleService implements ScheduleService {
     // list id and fails deletion with 803 (plan 11.7); keep only the
     // normalised form.
     return normalizeScheduleId(rawId);
+  }
+
+  /// The whole schedule list, paging past the 50-item page the
+  /// single call returns (the device holds up to 100). The
+  /// paging stop rules mirror schedulesProvider (plan 120): a
+  /// short page, or a page adding no new id, ends the walk.
+  Future<List<RecordSchedule>> _listAllSchedules() async {
+    final all = <RecordSchedule>[];
+    final seen = <String>{};
+    var index = 0;
+    while (true) {
+      final page = await listSchedules(
+        startingIndex: index,
+        requestedCount: 50,
+      );
+      var added = 0;
+      for (final s in page) {
+        if (seen.add(s.id)) {
+          all.add(s);
+          added++;
+        }
+      }
+      if (page.length < 50 || added == 0) break;
+      index += page.length;
+    }
+    return all;
   }
 
   @override

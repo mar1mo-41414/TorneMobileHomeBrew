@@ -1237,7 +1237,7 @@ DeviceServices assembleDeviceServices(
     // before any request was sent.
     deviceInfo: WebApiDeviceInfoService(authed),
     settings: WebApiSettingsService(authed),
-    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs),
+    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs, diagLog: diagLog),
     titles: catalog,
     metadata: metadata,
     live: DlnaLiveCatalogService(metadata: metadata),
