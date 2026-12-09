@@ -15,9 +15,18 @@
 ///    serviceId, eventId) identifies the event exactly,
 ///    whatever start the device normalised the
 ///    reservation to;
-///  * a manual (time-based) reservation carries event
-///    id 0, so it is matched by (broadcastingType,
-///    serviceId, start instant) instead.
+///  * a manual (time-based) reservation is matched by
+///    (broadcastingType, serviceId, start instant). It
+///    carried event id 0 up to plan 196; since plan 197 it
+///    carries an assigned unique event id instead, so an
+///    event-id match alone no longer proves a reservation
+///    belongs to the event — [EpgReservedIndex.scheduleFor]
+///    additionally requires the reservation's time range
+///    to overlap the event's, which a genuine event
+///    reservation (normalised by the device to the
+///    programme's range) always does, and an assigned id
+///    that merely collides with an unrelated event's id
+///    at another time does not.
 /// A repeating reservation (created by the official app;
 /// this app cannot create one) appears in the schedule
 /// list only as the concrete instance the device lists
@@ -162,15 +171,29 @@ class EpgReservedIndex {
   /// reservation matches by event id and wins over a
   /// start-time match: the event id is the exact identity,
   /// while a start match could belong to a manual
-  /// reservation that merely begins with the event. The
-  /// returned reservation is the concrete listed instance,
-  /// so deleting it deletes exactly what the guide marked
-  /// (plan 124).
-  RecordSchedule? scheduleFor(Channel channel, EpgEvent event) =>
-      _byEvent[(channel.broadcastingType, channel.serviceId, event.eventId)] ??
-      _byStart[(
-        channel.broadcastingType,
-        channel.serviceId,
-        event.start.millisecondsSinceEpoch,
-      )];
+  /// reservation that merely begins with the event. Since
+  /// plan 197 a manual reservation carries an assigned
+  /// unique event id, so the event match is accepted only
+  /// when the reservation's time range overlaps the
+  /// event's — a genuine event reservation is normalised
+  /// by the device to the programme's range and always
+  /// overlaps it, while an assigned id colliding with an
+  /// unrelated event's id does not claim that event's
+  /// tile. The returned reservation is the concrete listed
+  /// instance, so deleting it deletes exactly what the
+  /// guide marked (plan 124).
+  RecordSchedule? scheduleFor(Channel channel, EpgEvent event) {
+    final byEvent =
+        _byEvent[(channel.broadcastingType, channel.serviceId, event.eventId)];
+    if (byEvent != null &&
+        byEvent.start.isBefore(event.end) &&
+        event.start.isBefore(byEvent.end)) {
+      return byEvent;
+    }
+    return _byStart[(
+      channel.broadcastingType,
+      channel.serviceId,
+      event.start.millisecondsSinceEpoch,
+    )];
+  }
 }

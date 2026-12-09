@@ -146,6 +146,38 @@ void main() {
       expect(index.isReserved(_channel, event), isTrue);
     });
 
+    test('an assigned-id manual reservation at another time does not '
+        'claim the event (plan 197)', () {
+      // Since plan 197 a manual reservation carries an
+      // assigned unique event id. If that id happens to equal
+      // an unrelated event's id on the same service, the
+      // event must not be marked: the reservation's range
+      // does not overlap the event's.
+      final index = EpgReservedIndex.fromSchedules([
+        _schedule(
+          start: start.add(const Duration(hours: 2)),
+          desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+        ),
+      ]);
+      expect(index.isReserved(_channel, event), isFalse);
+      expect(index.scheduleFor(_channel, event), isNull);
+    });
+
+    test('an assigned-id manual reservation overlapping the event still '
+        'matches it (plan 197)', () {
+      // The same assigned id, but the reservation covers the
+      // event's range: the tile is genuinely reserved in
+      // that range, and the match stands.
+      final reservation = _schedule(
+        id: '46',
+        start: start.add(const Duration(minutes: 10)),
+        desiredMatchingId: '0x1111,0x2222,0x3333,0x0007',
+      );
+      final index = EpgReservedIndex.fromSchedules([reservation]);
+      expect(index.isReserved(_channel, event), isTrue);
+      expect(index.scheduleFor(_channel, event), same(reservation));
+    });
+
     test('a manual reservation starting a minute off does not match', () {
       final index = EpgReservedIndex.fromSchedules([
         _schedule(
