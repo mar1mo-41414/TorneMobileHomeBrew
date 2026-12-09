@@ -106,8 +106,12 @@ class NewRecordSchedule {
   /// networkId of the channel (decimal; rendered as `0x%04x`).
   final int networkId;
 
-  /// EPG event id; 0 for a manual (time-based) reservation. Phase 0
-  /// confirmed the no-event form is accepted (plan 12.5).
+  /// EPG event id; 0 marks a manual (time-based) reservation at
+  /// this layer. The SOAP schedule service replaces a 0 with an
+  /// assigned unique event id before sending (plan 197), because
+  /// the device keys duplicate detection on (serviceId, eventId)
+  /// and a fixed 0 lets only one manual reservation exist per
+  /// service (plan 196).
   final int eventId;
 
   final int desiredQualityMode;
@@ -122,6 +126,28 @@ class NewRecordSchedule {
   String get desiredMatchingId =>
       ',,0x${networkId.toRadixString(16).padLeft(4, '0')},'
       '0x${eventId.toRadixString(16).padLeft(4, '0')}';
+
+  /// A copy with the given fields replaced. Used where a flow
+  /// adjusts a built candidate without rebuilding it: the
+  /// schedule service assigning a manual reservation's unique
+  /// event id, and the form sending a conflict-confirmed create
+  /// with priorityFlag 1 (plan 197).
+  NewRecordSchedule copyWith({
+    int? eventId,
+    int? priorityFlag,
+  }) =>
+      NewRecordSchedule(
+        start: start,
+        durationSeconds: durationSeconds,
+        channel: channel,
+        networkId: networkId,
+        eventId: eventId ?? this.eventId,
+        desiredQualityMode: desiredQualityMode,
+        conditionId: conditionId,
+        reservationCreatorId: reservationCreatorId,
+        priorityFlag: priorityFlag ?? this.priorityFlag,
+        recordDestinationId: recordDestinationId,
+      );
 }
 
 /// A sparse schedule update (plan 12.5).

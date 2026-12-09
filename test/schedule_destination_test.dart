@@ -240,6 +240,15 @@ void main() {
         soap: SoapTransport(
           client: MockClient((request) async {
             seenBody = request.body;
+            // A manual create reads the list first to assign
+            // its unique event id (plan 197); it is empty here.
+            if (request.body.contains('X_GetRecordScheduleList')) {
+              return http.Response(
+                soapFixture('record_schedule_list_empty.xml'),
+                200,
+                headers: {'content-type': 'text/xml; charset=utf-8'},
+              );
+            }
             return http.Response(
               soapFixture('create_response.xml'),
               200,
@@ -270,6 +279,15 @@ void main() {
         soap: SoapTransport(
           client: MockClient((request) async {
             seenBody = request.body;
+            // A manual create reads the list first to assign
+            // its unique event id (plan 197); it is empty here.
+            if (request.body.contains('X_GetRecordScheduleList')) {
+              return http.Response(
+                soapFixture('record_schedule_list_empty.xml'),
+                200,
+                headers: {'content-type': 'text/xml; charset=utf-8'},
+              );
+            }
             return http.Response(
               soapFixture('create_response.xml'),
               200,

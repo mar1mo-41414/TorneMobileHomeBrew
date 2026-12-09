@@ -217,6 +217,23 @@ void main() {
           createCalls++;
           return http.Response(_fault('402'), 500);
         }
+        if (request.body.contains('<u:X_GetRecordScheduleList ')) {
+          // A manual create reads the list first to assign
+          // its unique event id (plan 197); the device holds
+          // nothing here.
+          const doc =
+              '<?xml version="1.0"?><xsrs xmlns="urn:schemas-xsrs-org:metadata-1-0/x_srs/">'
+              '</xsrs>';
+          return http.Response(
+            _ok(
+              'X_GetRecordScheduleList',
+              '<Result>${_escape(doc)}</Result>'
+              '<NumberReturned>0</NumberReturned>'
+              '<TotalMatches>0</TotalMatches>',
+            ),
+            200,
+          );
+        }
         return http.Response('no route', 500);
       });
       final service = SoapScheduleService(
