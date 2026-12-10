@@ -8,8 +8,7 @@
 /// a chosen host resolves back to a registration.
 ///
 /// Scope decisions (plan 191, extended by plan 194):
-///  * Manual create — including the weekly batch built on it —
-///    may target any registered device. Every check that
+///  * Manual create may target any registered device. Every check that
 ///    follows (the target's channel table, its 100-reservation
 ///    cap, its conflict list) runs against the target, because
 ///    the form reads all of them through the target device.

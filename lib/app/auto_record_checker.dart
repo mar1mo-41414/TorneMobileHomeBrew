@@ -5,27 +5,27 @@
 /// same create path as a manual reservation, with no new
 /// reservation API route.
 ///
-/// Per device the checker reuses the weekly-reservation
-/// machinery's guarantees (app/weekly_schedule.dart): the whole
-/// reservation list is read (paging included), exact duplicates
-/// are skipped, and the 100-reservation device cap is checked
+/// Per device the checker reuses the shared reservation-list
+/// helpers (app/weekly_schedule.dart): the whole reservation
+/// list is read (paging included), exact duplicates are
+/// skipped, and the 100-reservation device cap is checked
 /// before each creation, never after. Two rules matching the
 /// same programme on one device create one reservation: the
 /// second candidate is an exact duplicate of the one created
 /// earlier in the same run.
 ///
-/// Differences from the weekly flow, by design:
+/// Differences from the interactive create flows, by design:
 ///  * a conflict reported by X_GetConflictList does not stop
 ///    creation. A manual form can ask the viewer; an unattended
 ///    check cannot, so the reservation is created and the
 ///    conflict is counted in the run result for the viewer to
 ///    see afterwards.
-///  * one candidate's failure does not stop the run. The weekly
-///    flow stops because its candidates are one viewer's single
-///    intent; a checker's candidates are independent programmes,
-///    so a failure is recorded per programme and the run goes
-///    on. Device-level failures (guide / list fetch) are
-///    recorded per device and the next device still runs.
+///  * one candidate's failure does not stop the run. A form's
+///    candidates are one viewer's single intent; a checker's
+///    candidates are independent programmes, so a failure is
+///    recorded per programme and the run goes on. Device-level
+///    failures (guide / list fetch) are recorded per device and
+///    the next device still runs.
 ///
 /// A once-only rule is consumed when it fires: when its
 /// reservation is created, or when the programme it matches is
@@ -234,8 +234,8 @@ Future<AutoRecordRunResult> runAutoRecordCheck({
         try {
           final conflicts = await target.schedules.checkConflicts(candidate);
           // A conflict entry that is the candidate itself is an
-          // exact duplicate the list did not surface (the weekly
-          // plan's rule): treat it as already reserved.
+          // exact duplicate the list did not surface: treat it
+          // as already reserved.
           if (conflicts.any((s) => isExactScheduleDuplicate(s, candidate))) {
             skipped++;
             if (rule.onceOnly) {
