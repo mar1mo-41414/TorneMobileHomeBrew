@@ -254,11 +254,12 @@ void main() {
       required DateTime start,
       int durationSeconds = 300,
       required String matchingId,
+      String conditionId = '1',
     }) => RecordSchedule(
       id: id,
       start: start,
       durationSeconds: durationSeconds,
-      conditionId: '1',
+      conditionId: conditionId,
       channel: const ScheduleChannel(
         broadcastingType: 2,
         channelType: 2,
@@ -311,6 +312,75 @@ void main() {
         ),
       ], now);
       expect(ids, ['just-ended']);
+    });
+
+    test('ended recurring and unknown-condition entries are never '
+        'zombies (plan 203)', () {
+      // A recurring entry is rolled forward by the device and
+      // an unmeasured condition id may be a series in
+      // disguise; automatic cleanup must not delete either,
+      // even when the listed instance looks ended and manual.
+      final ids = expiredManualScheduleIds([
+        entry(
+          id: 'ended-weekly-manual',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: manual,
+          conditionId: 'w4',
+        ),
+        entry(
+          id: 'ended-daily-manual',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: manual,
+          conditionId: 'd',
+        ),
+        entry(
+          id: 'ended-unknown-manual',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: manual,
+          conditionId: 'x9',
+        ),
+        entry(
+          id: 'ended-oneoff-manual',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: manual,
+        ),
+      ], now);
+      expect(ids, ['ended-oneoff-manual']);
+    });
+
+    test('the 830 retry never removes a recurring or '
+        'unknown-condition key holder (plan 203)', () {
+      final candidate = NewRecordSchedule(
+        start: now.add(const Duration(hours: 1)),
+        durationSeconds: 300,
+        channel: const ScheduleChannel(
+          broadcastingType: 2,
+          channelType: 2,
+          serviceId: 56832,
+        ),
+        networkId: 0x7880,
+        eventId: 0x1234,
+      );
+      final ids = expiredBlockingScheduleIds([
+        entry(
+          id: 'ended-weekly-key',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: epg,
+          conditionId: 'w4',
+        ),
+        entry(
+          id: 'ended-unknown-key',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: epg,
+          conditionId: 'x9',
+        ),
+        entry(
+          id: 'ended-oneoff-key',
+          start: now.subtract(const Duration(hours: 2)),
+          matchingId: epg,
+        ),
+      ], candidate, now);
+      expect(ids, ['ended-oneoff-key']);
     });
   });
 }

@@ -195,3 +195,50 @@ String normalizeScheduleId(String raw) {
   if (t.startsWith('0x') || t.startsWith('0X')) return t.substring(2);
   return t;
 }
+
+/// The desiredMatchingID event id a recurring reservation carries
+/// when the device cannot find that week's target programme in
+/// the guide (plan 202.4, from the Su-- technical note). It is
+/// not a real EIT event id — those are 16-bit — so it must never
+/// be matched against a guide event or treated as the identity
+/// of a concrete programme.
+const int weeklyTargetNotFoundEventId = 65536;
+
+/// What a listed reservation's `scheduledConditionID` means, as
+/// far as this app can tell (plan 200 / 201 / 203).
+///
+/// The known values are the one-off server default ("" on
+/// create, normalised to "1" in the list) and the recurrence
+/// rules `d`, `w1`..`w7`, `w15`, `w16`. Anything else is
+/// [unknown]: some other client or a future firmware may use
+/// values this app has not measured, and such an entry must
+/// not be silently treated as a one-off — deleting or
+/// rebuilding it could cancel a series the app cannot see.
+/// Unknown entries are therefore excluded from automatic
+/// cleanup and from delete-and-recreate flows, and are labelled
+/// as undetermined in the UI.
+enum ConditionIdKind { oneOff, recurrence, unknown }
+
+/// Classifies a `scheduledConditionID` value. The recurrence
+/// value set is the one measured in plan 200 and re-measured on
+/// this unit in plan 203 (`d` / `w15` / `w16` included).
+ConditionIdKind conditionIdKindOf(String conditionId) {
+  if (conditionId.isEmpty || conditionId == '1') {
+    return ConditionIdKind.oneOff;
+  }
+  if (conditionId == 'd' || conditionId == 'w15' || conditionId == 'w16') {
+    return ConditionIdKind.recurrence;
+  }
+  if (conditionId.length == 2 && conditionId.startsWith('w')) {
+    final day = int.tryParse(conditionId.substring(1));
+    if (day != null && day >= 1 && day <= 7) {
+      return ConditionIdKind.recurrence;
+    }
+  }
+  return ConditionIdKind.unknown;
+}
+
+/// Whether [conditionId] is a value this app has not measured
+/// (see [ConditionIdKind.unknown]).
+bool isUnknownConditionId(String conditionId) =>
+    conditionIdKindOf(conditionId) == ConditionIdKind.unknown;

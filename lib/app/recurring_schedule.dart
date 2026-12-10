@@ -16,6 +16,8 @@
 /// implementing the same feature independently (plan 200.3).
 library;
 
+import '../core/core.dart';
+
 /// A recurrence choice for a programme-linked reservation, in
 /// the order the official app offers them.
 enum ScheduleRecurrence { once, daily, weekdays, mondayToSaturday, weekly }
@@ -43,9 +45,12 @@ int _jstWeekday(DateTime instant) =>
     instant.toUtc().add(const Duration(hours: 9)).weekday;
 
 /// The recurrence a listed reservation's condition id encodes,
-/// or null when the value is not a recurrence: the one-off
-/// server default "1", an empty value, and anything
-/// unrecognised are all treated as one-off.
+/// or null when the value is not a known recurrence. Null
+/// covers both the one-off server default ("1" / empty) and
+/// values this app has not measured; the two must not be
+/// conflated — use `conditionIdKindOf` (core schedule model,
+/// plan 203) to tell an unknown value from a one-off before
+/// deleting or rebuilding an entry.
 ScheduleRecurrence? recurrenceOfConditionId(String conditionId) {
   switch (conditionId) {
     case 'd':
@@ -80,9 +85,13 @@ String recurrenceLabel(ScheduleRecurrence recurrence) => switch (recurrence) {
 };
 
 /// Viewer-facing label of the recurrence a listed
-/// reservation's condition id encodes ('' when it is not a
-/// recurrence value).
+/// reservation's condition id encodes: '' for a one-off, the
+/// rule name for a known recurrence, and an explicit
+/// undetermined marker for a value this app has not measured
+/// (plan 203) — an unknown entry must read as unknown, not
+/// as an ordinary one-off.
 String recurrenceConditionLabel(String conditionId) {
   final recurrence = recurrenceOfConditionId(conditionId);
-  return recurrence == null ? '' : recurrenceLabel(recurrence);
+  if (recurrence != null) return recurrenceLabel(recurrence);
+  return isUnknownConditionId(conditionId) ? '条件不明' : '';
 }

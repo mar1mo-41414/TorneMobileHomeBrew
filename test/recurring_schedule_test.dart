@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tmhb/app/recurring_schedule.dart';
+import 'package:tmhb/core/core.dart';
 
 void main() {
   group('recurrenceConditionId (plan 200 / 201)', () {
@@ -80,6 +81,39 @@ void main() {
       expect(recurrenceConditionLabel('w16'), '月〜土');
       expect(recurrenceConditionLabel('w4'), '毎週');
       expect(recurrenceConditionLabel('1'), '');
+      expect(recurrenceConditionLabel(''), '');
+    });
+
+    test('an unmeasured condition id reads as undetermined, '
+        'not as a one-off (plan 203)', () {
+      for (final value in ['w0', 'w8', 'w17', 'x', 'D', 'm1']) {
+        expect(recurrenceConditionLabel(value), '条件不明', reason: value);
+      }
+    });
+  });
+
+  group('conditionIdKindOf (plan 203)', () {
+    test('the server default is a known one-off', () {
+      expect(conditionIdKindOf(''), ConditionIdKind.oneOff);
+      expect(conditionIdKindOf('1'), ConditionIdKind.oneOff);
+    });
+
+    test('every measured recurrence value is a recurrence', () {
+      for (final value in ['d', 'w15', 'w16']) {
+        expect(conditionIdKindOf(value), ConditionIdKind.recurrence);
+      }
+      for (var day = 1; day <= 7; day++) {
+        expect(conditionIdKindOf('w$day'), ConditionIdKind.recurrence);
+      }
+    });
+
+    test('anything else is unknown, never silently a one-off', () {
+      for (final value in ['w0', 'w8', 'w14', 'w17', 'w', 'x', 'D', '2']) {
+        expect(conditionIdKindOf(value), ConditionIdKind.unknown, reason: value);
+        expect(isUnknownConditionId(value), isTrue, reason: value);
+      }
+      expect(isUnknownConditionId('1'), isFalse);
+      expect(isUnknownConditionId('w4'), isFalse);
     });
   });
 }

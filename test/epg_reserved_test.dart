@@ -178,6 +178,25 @@ void main() {
       expect(index.scheduleFor(_channel, event), same(reservation));
     });
 
+    test('a weekly entry whose target was not found (event id 65536) '
+        'marks nothing, not even by start (plan 203)', () {
+      // The device lists a recurring reservation with the
+      // special event id 65536 when that week's target
+      // programme is missing from the guide (plan 202.4).
+      // The listed start then belongs to some other
+      // programme; framing that tile would claim a
+      // reservation the device will not record as shown.
+      final index = EpgReservedIndex.fromSchedules([
+        _schedule(
+          start: start,
+          desiredMatchingId: '0x1111,0x2222,0x3333,0x10000',
+        ),
+      ]);
+      expect(index.isReserved(_channel, event), isFalse);
+      expect(index.scheduleFor(_channel, event), isNull);
+      expect(index.isEmpty, isTrue);
+    });
+
     test('a manual reservation starting a minute off does not match', () {
       final index = EpgReservedIndex.fromSchedules([
         _schedule(

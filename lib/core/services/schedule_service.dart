@@ -35,12 +35,22 @@ int? scheduleEventIdOf(String desiredMatchingId) {
 /// and a manual reservation that is still airing or in the
 /// future is a live reservation, not a zombie — neither is
 /// ever returned here.
+///
+/// Only known one-off entries are eligible (plan 203): a
+/// recurring entry is rolled forward by the device, and an
+/// entry whose condition id this app has not measured may be
+/// a series in disguise — automatic cleanup must never delete
+/// either, even when the listed instance looks ended (a
+/// recurring entry whose target programme was not found can
+/// sit past its listed end, plan 202.4).
 List<String> expiredManualScheduleIds(
   List<RecordSchedule> schedules,
   DateTime now,
 ) => [
   for (final s in schedules)
-    if (scheduleEventIdOf(s.desiredMatchingId) == 0 && !s.end.isAfter(now))
+    if (conditionIdKindOf(s.conditionId) == ConditionIdKind.oneOff &&
+        scheduleEventIdOf(s.desiredMatchingId) == 0 &&
+        !s.end.isAfter(now))
       s.id,
 ];
 
@@ -87,6 +97,9 @@ int uniqueManualEventId(
 /// and neither are ended reservations with a different key:
 /// nothing here deletes a reservation that is not both ended
 /// and either manual-form or the candidate's own key holder.
+/// Recurring and unknown-condition entries are excluded from
+/// both paths (plan 203): the retry must not cancel a series
+/// to make room for one create.
 List<String> expiredBlockingScheduleIds(
   List<RecordSchedule> schedules,
   NewRecordSchedule candidate,
@@ -94,7 +107,8 @@ List<String> expiredBlockingScheduleIds(
 ) {
   final ids = expiredManualScheduleIds(schedules, now).toSet();
   for (final s in schedules) {
-    if (!s.end.isAfter(now) &&
+    if (conditionIdKindOf(s.conditionId) == ConditionIdKind.oneOff &&
+        !s.end.isAfter(now) &&
         s.channel.serviceId == candidate.channel.serviceId &&
         scheduleEventIdOf(s.desiredMatchingId) == candidate.eventId) {
       ids.add(s.id);

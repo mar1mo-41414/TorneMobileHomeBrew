@@ -17,7 +17,6 @@
 library;
 
 import '../core/core.dart';
-import 'recurring_schedule.dart';
 
 /// Measured device reservation cap: the 101st reservation is refused.
 const maxRecordSchedules = 100;
@@ -50,13 +49,18 @@ class WeeklyScheduleGroup {
 /// Device-native recurring reservations (plan 201) never join a
 /// chain: they are a single self-rolling entry, not one
 /// occurrence of a materialised series, however their settings
-/// line up with a neighbouring one-off.
+/// line up with a neighbouring one-off. Entries with an
+/// unmeasured condition id are excluded for the same reason
+/// (plan 203): grouping one into a chain would offer it for
+/// group deletion as if it were a plain one-off.
 Map<String, WeeklyScheduleGroup> weeklyScheduleGroups(
   List<RecordSchedule> schedules,
 ) {
   final byKey = <String, List<RecordSchedule>>{};
   for (final schedule in schedules) {
-    if (isRecurrenceConditionId(schedule.conditionId)) continue;
+    if (conditionIdKindOf(schedule.conditionId) != ConditionIdKind.oneOff) {
+      continue;
+    }
     byKey.putIfAbsent(_groupKey(schedule), () => []).add(schedule);
   }
 

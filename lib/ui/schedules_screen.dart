@@ -148,10 +148,13 @@ class _ScheduleList extends ConsumerWidget {
               final s = list[i];
               final weeklyGroup = weeklyGroups[s.id];
               // A device-native recurring reservation (plan
-              // 201) is labelled by its own rule; the inferred
+              // 201) is labelled by its own rule, and an entry
+              // whose condition id this app has not measured
+              // is labelled undetermined rather than passed
+              // off as a one-off (plan 203); the inferred
               // chain label below is only for the batch-created
               // reservations of plan 184.
-              final recurrence = recurrenceOfConditionId(s.conditionId);
+              final conditionLabel = recurrenceConditionLabel(s.conditionId);
               return ListTile(
                 selected: s.id == selectedId,
                 // Station logo + 3-digit number lead the
@@ -170,8 +173,8 @@ class _ScheduleList extends ConsumerWidget {
                   '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
                   ' (${formatDurationSeconds(s.durationSeconds)})'
                   ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                  '${recurrence != null
-                      ? ' ${recurrenceConditionLabel(s.conditionId)}'
+                  '${conditionLabel.isNotEmpty
+                      ? ' $conditionLabel'
                       : weeklyGroup == null
                       ? ''
                       : ' 毎週 ${weeklyGroup.occurrenceOf(s.id)}/${weeklyGroup.total}'}'
@@ -280,7 +283,12 @@ class ScheduleDetailView extends ConsumerWidget {
     // action is disabled for these entries. The sparse edit
     // stays available: it submits the condition id with its
     // current value, so the rule is preserved by construction.
+    // An entry whose condition id this app has not measured
+    // gets the same protection (plan 203): it may be a series
+    // in disguise, and a delete-and-recreate would silently
+    // drop whatever rule it carries.
     final isRecurring = isRecurrenceConditionId(s.conditionId);
+    final isUnknownCondition = isUnknownConditionId(s.conditionId);
     final channels = switch (s.channel.broadcastingType) {
       bsBroadcastingType => ref.watch(bsChannelsProvider(reg)).value,
       csBroadcastingType => ref.watch(csChannelsProvider(reg)).value,
@@ -332,6 +340,19 @@ class ScheduleDetailView extends ConsumerWidget {
             ),
           ),
         ],
+        if (isUnknownCondition) ...[
+          const FieldRow(label: '繰り返し', value: '不明'),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              'この予約の条件 ID は本アプリで未確認の値のため、'
+              '繰り返し予約かどうか判定できません。'
+              '時刻の変更は無効化しています。'
+              '削除する場合は、繰り返し全体が取り消される可能性に'
+              '注意してください。',
+            ),
+          ),
+        ],
         if (weeklyGroup != null) ...[
           FieldRow(
             label: '繰り返し',
@@ -373,8 +394,9 @@ class ScheduleDetailView extends ConsumerWidget {
             ),
             OutlinedButton.icon(
               // Disabled for a device-native recurring
-              // reservation: see the note at the top of build.
-              onPressed: isRecurring
+              // reservation and for an unknown condition id:
+              // see the note at the top of build.
+              onPressed: isRecurring || isUnknownCondition
                   ? null
                   : () => Navigator.of(context).push(
                       MaterialPageRoute(

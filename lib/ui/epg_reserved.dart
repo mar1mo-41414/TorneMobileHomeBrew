@@ -27,12 +27,21 @@
 ///    programme's range) always does, and an assigned id
 ///    that merely collides with an unrelated event's id
 ///    at another time does not.
-/// A repeating reservation (created by the official app;
-/// this app cannot create one) appears in the schedule
-/// list only as the concrete instance the device lists
-/// — its next occurrence. The list carries no repeat
-/// rule the app could expand, so only listed instances
-/// are marked (plan 120).
+/// A device-native recurring reservation (plan 201; this
+/// app creates them too) appears in the schedule list
+/// only as the concrete instance the device lists — its
+/// next occurrence. The repeat rule in its condition id
+/// is not expanded here, so only the listed instance is
+/// marked; later occurrences carry no mark until the
+/// device rolls the entry forward to them.
+///
+/// When the device cannot find a recurring reservation's
+/// target programme for that week, the listed instance
+/// carries the special event id 65536 instead of a real
+/// one (plan 202.4). That value names no programme, so
+/// such an entry is excluded from both indexes below:
+/// it must not frame the tile that merely shares its
+/// listed start (plan 203).
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -142,8 +151,14 @@ class EpgReservedIndex {
     for (final s in schedules) {
       final bt = s.channel.broadcastingType;
       final sid = s.channel.serviceId;
-      _byStart.putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => s);
       final eventId = desiredMatchingEventId(s.desiredMatchingId);
+      // 65536 is the device's "target programme not found
+      // this week" marker for a recurring reservation
+      // (plan 202.4 / 203), not a programme identity: it
+      // joins neither index, so the tile that happens to
+      // share the listed start is not framed as reserved.
+      if (eventId == weeklyTargetNotFoundEventId) continue;
+      _byStart.putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => s);
       if (eventId != null && eventId != 0) {
         _byEvent.putIfAbsent((bt, sid, eventId), () => s);
       }
