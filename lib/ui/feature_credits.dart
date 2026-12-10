@@ -249,6 +249,16 @@ const List<FeatureCredit> featureCredits = [
         'Windows のミニプレイヤー (最前面固定・自由リサイズ・実況文字の自動縮小)、'
         'クリック式の操作表示、Android の音量ジェスチャーを取り込みました。',
   ),
+  FeatureCredit(
+    name: '繰り返し録画予約 (本体の繰り返し処理)',
+    source: 'tak (torne mobile HB KAI 作者) からの情報提供',
+    note:
+        '番組表から作る予約に「毎日」「月〜金」「月〜土」「毎週」の繰り返しを'
+        '指定できます。繰り返しの管理は nasne 本体が行い、放送が終わると'
+        '次の回へ自動で繰り越されます。繰り返しを指定する値 '
+        '(scheduledConditionID) の対応表は、KAI 作者の tak が独自実装の際に'
+        '調べたものを提供してもらいました。',
+  ),
 ];
 
 /// The full list of adopted features, opened from the
