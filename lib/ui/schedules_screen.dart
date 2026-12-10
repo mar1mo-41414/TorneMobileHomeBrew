@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../app/providers.dart';
+import '../app/recurring_schedule.dart';
 import '../app/state.dart';
 import '../app/weekly_schedule.dart';
 import '../core/core.dart';
@@ -146,6 +147,11 @@ class _ScheduleList extends ConsumerWidget {
             itemBuilder: (context, i) {
               final s = list[i];
               final weeklyGroup = weeklyGroups[s.id];
+              // A device-native recurring reservation (plan
+              // 201) is labelled by its own rule; the inferred
+              // chain label below is only for the batch-created
+              // reservations of plan 184.
+              final recurrence = recurrenceOfConditionId(s.conditionId);
               return ListTile(
                 selected: s.id == selectedId,
                 // Station logo + 3-digit number lead the
@@ -164,7 +170,11 @@ class _ScheduleList extends ConsumerWidget {
                   '${formatTimeJst(s.start)}〜${formatTimeJst(s.end)}'
                   ' (${formatDurationSeconds(s.durationSeconds)})'
                   ' 画質 ${qualityModeLabel(s.desiredQualityMode)}'
-                  '${weeklyGroup == null ? '' : ' 毎週 ${weeklyGroup.occurrenceOf(s.id)}/${weeklyGroup.total}'}'
+                  '${recurrence != null
+                      ? ' ${recurrenceConditionLabel(s.conditionId)}'
+                      : weeklyGroup == null
+                      ? ''
+                      : ' 毎週 ${weeklyGroup.occurrenceOf(s.id)}/${weeklyGroup.total}'}'
                   '${s.title != null ? ' ${channelDisplayName(channels, s.channel)}' : ''}',
                 ),
                 trailing: s.priorityFlag != 0
@@ -251,8 +261,10 @@ class ScheduleDetailView extends ConsumerWidget {
   final RecordSchedule schedule;
 
   /// The visible weekly chain this reservation belongs to, if any.
-  /// This is inferred from concrete list items; the device list does
-  /// not carry a native repeat rule.
+  /// This is inferred from concrete list items, for reservations
+  /// materialised by the pre-201 batch flow (plan 184). A
+  /// device-native recurring reservation (plan 201) is recognised
+  /// by its own condition id instead and never joins a chain.
   final WeeklyScheduleGroup? weeklyGroup;
 
   /// Called after a successful delete (wide layouts clear the pane).
@@ -261,6 +273,14 @@ class ScheduleDetailView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = schedule;
+    // A device-native recurring reservation (plan 201): the
+    // device owns its start time (it rolls forward after every
+    // broadcast), and the time-change flow — delete + create —
+    // would rebuild it as a one-off without the rule, so that
+    // action is disabled for these entries. The sparse edit
+    // stays available: it submits the condition id with its
+    // current value, so the rule is preserved by construction.
+    final isRecurring = isRecurrenceConditionId(s.conditionId);
     final channels = switch (s.channel.broadcastingType) {
       bsBroadcastingType => ref.watch(bsChannelsProvider(reg)).value,
       csBroadcastingType => ref.watch(csChannelsProvider(reg)).value,
@@ -297,6 +317,21 @@ class ScheduleDetailView extends ConsumerWidget {
         FieldRow(label: '長さ', value: formatDurationSeconds(s.durationSeconds)),
         FieldRow(label: '画質モード', value: qualityModeLabel(s.desiredQualityMode)),
         FieldRow(label: '優先フラグ', value: '${s.priorityFlag}'),
+        if (isRecurring) ...[
+          FieldRow(
+            label: '繰り返し',
+            value: recurrenceConditionLabel(s.conditionId),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              '繰り返しは nasne 本体が管理し、放送が終わると次の回へ'
+              '自動で繰り越されます。開始時刻は次の回のものを表示しています。'
+              '削除すると繰り返し全体が取り消されます。'
+              '時刻の変更はできないため、変更する場合は削除して作り直してください。',
+            ),
+          ),
+        ],
         if (weeklyGroup != null) ...[
           FieldRow(
             label: '繰り返し',
@@ -337,11 +372,15 @@ class ScheduleDetailView extends ConsumerWidget {
               label: const Text('編集'),
             ),
             OutlinedButton.icon(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => ScheduleFormPage.timeChange(reg, s),
-                ),
-              ),
+              // Disabled for a device-native recurring
+              // reservation: see the note at the top of build.
+              onPressed: isRecurring
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ScheduleFormPage.timeChange(reg, s),
+                      ),
+                    ),
               icon: const Icon(Icons.schedule),
               label: const Text('時刻を変更'),
             ),

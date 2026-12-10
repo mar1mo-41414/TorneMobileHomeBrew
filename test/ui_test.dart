@@ -91,12 +91,13 @@ RecordSchedule sampleSchedule({
   int durationSeconds = 1800,
   DateTime? start,
   String title = '既存の予約番組',
+  String conditionId = '1',
 }) {
   return RecordSchedule(
     id: id,
     start: start ?? DateTime.parse('2026-11-20T04:00:00+09:00'),
     durationSeconds: durationSeconds,
-    conditionId: '1',
+    conditionId: conditionId,
     channel: const ScheduleChannel(
       broadcastingType: 2,
       channelType: 2,
@@ -997,80 +998,105 @@ void main() {
     expect(find.text('外付け'), findsNothing);
   });
 
-  testWidgets('weekly create flow adds thirteen weekly reservations', (
+  testWidgets(
+    'EPG create with a weekly recurrence creates one native recurring '
+    'reservation',
+    (tester) async {
+      usePhoneSize(tester);
+      final fixture = Fixture();
+      // 2027-01-07 is a Thursday, so the weekly value is w4 —
+      // the same value plan 200 read back from the official
+      // app's own Thursday weekly reservation.
+      final event = EpgEvent(
+        eventId: 0x1234,
+        start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+        duration: const Duration(minutes: 30),
+        title: 'テスト番組',
+      );
+      await tester.pumpWidget(
+        fixture.formApp(
+          ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('繰り返し'), findsOneWidget);
+      await tester.tap(find.text('一回録画'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('毎週').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('予約を作成'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('予約を作成'));
+      await pumpFrames(tester);
+
+      // One reservation carrying the rule; the device rolls
+      // it forward, so no series is materialised (plan 201).
+      // The fixture started with one sample reservation.
+      final created = fixture.schedules.lastCreated;
+      expect(created, isNotNull);
+      expect(created!.conditionId, 'w4');
+      expect(created.eventId, 0x1234);
+      expect(fixture.schedules.items, hasLength(2));
+    },
+  );
+
+  testWidgets('manual create form offers no recurrence', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // A recurrence value on a manual (time-based) create is
+    // unmeasured (plan 200.6), so the selector — and the
+    // abolished batch flow's controls — are absent here.
+    expect(find.text('繰り返し'), findsNothing);
+    expect(find.text('毎週予約'), findsNothing);
+  });
+
+  testWidgets('EPG recurrence create works for a CS channel', (
     tester,
   ) async {
     usePhoneSize(tester);
     final fixture = Fixture();
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('新規予約'));
-    await tester.pumpAndSettle();
-
-    await tester.ensureVisible(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-    expect(find.text('毎週予約の回数'), findsOneWidget);
-    expect(find.text('13 回'), findsOneWidget);
-
-    await tester.ensureVisible(find.text('毎週予約を作成'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('毎週予約を作成'));
-    await pumpFrames(tester);
-
-    expect(fixture.schedules.items, hasLength(14));
-    final created = fixture.schedules.items
-        .where((s) => int.parse(s.id) >= 200)
-        .toList()
-      ..sort((a, b) => a.start.compareTo(b.start));
-    expect(created, hasLength(13));
-    for (var i = 1; i < created.length; i++) {
-      expect(
-        created[i].start.difference(created[i - 1].start),
-        const Duration(days: 7),
-      );
-    }
-    expect(find.textContaining('毎週 1/13'), findsOneWidget);
-  });
-
-  testWidgets('weekly create flow works for a CS channel', (tester) async {
-    usePhoneSize(tester);
-    final fixture = Fixture();
-    await tester.pumpWidget(fixture.app());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('新規予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('CS'));
-    await tester.pumpAndSettle();
-    expect(find.text('CSテスト放送'), findsOneWidget);
-
-    await tester.ensureVisible(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('毎週予約を作成'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('毎週予約を作成'));
-    await pumpFrames(tester);
-
-    final created = fixture.schedules.items
-        .where((s) => int.parse(s.id) >= 200)
-        .toList();
-    expect(created, hasLength(13));
-    expect(
-      created.every(
-        (s) =>
-            s.channel.broadcastingType == 4 && s.channel.serviceId == 290,
-      ),
-      isTrue,
+    final event = EpgEvent(
+      eventId: 0x2345,
+      start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'CSテスト番組',
     );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(
+          testReg,
+          channel: csTestChannel,
+          event: event,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('一回録画'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎日').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('予約を作成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    final created = fixture.schedules.lastCreated;
+    expect(created, isNotNull);
+    expect(created!.conditionId, 'd');
+    expect(created.channel.broadcastingType, 4);
+    expect(created.channel.serviceId, 290);
   });
 
   testWidgets('weekly reservations are labelled and can be deleted together', (
@@ -1121,25 +1147,75 @@ void main() {
     expect(find.text('予約はありません'), findsOneWidget);
   });
 
-  testWidgets('weekly controls render on the TV variant', (tester) async {
+  testWidgets('recurrence selector renders on the TV variant', (
+    tester,
+  ) async {
     usePhoneSize(tester);
-    await tester.pumpWidget(Fixture().app(variant: AppVariant.tv));
+    final fixture = Fixture();
+    final event = EpgEvent(
+      eventId: 0x1234,
+      start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'テスト番組',
+    );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+        variant: AppVariant.tv,
+      ),
+    );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('予約'));
+    await tester.ensureVisible(find.text('繰り返し'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('新規予約'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('毎週予約'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('毎週予約の回数'), findsOneWidget);
-    await tester.ensureVisible(find.text('毎週予約を作成'));
-    await tester.pumpAndSettle();
-    expect(find.text('毎週予約を作成'), findsOneWidget);
+    expect(find.text('繰り返し'), findsOneWidget);
+    expect(find.text('一回録画'), findsOneWidget);
   });
+
+  testWidgets(
+    'a native recurring reservation is labelled and cannot be '
+    'time-changed',
+    (tester) async {
+      usePhoneSize(tester);
+      final fixture = Fixture(
+        schedules: FakeSchedules([
+          sampleSchedule(
+            id: '101',
+            // Thursday, matching the w4 rule (plan 200).
+            start: DateTime.parse('2026-12-10T15:00:00+09:00'),
+            title: '夕方ニュース',
+            conditionId: 'w4',
+          ),
+        ]),
+      );
+      await tester.pumpWidget(fixture.app());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('予約'));
+      await tester.pumpAndSettle();
+      // The row carries the rule's label, not a chain position.
+      expect(find.textContaining('毎週'), findsOneWidget);
+      expect(find.textContaining('毎週 1/'), findsNothing);
+
+      await tester.tap(find.textContaining('夕方ニュース').first);
+      await tester.pumpAndSettle();
+      expect(find.text('繰り返し'), findsOneWidget);
+      expect(find.text('毎週'), findsOneWidget);
+      // Deleting the single entry cancels the whole
+      // recurrence, so the button is the plain delete, and
+      // the time change — a delete + create that would drop
+      // the rule — is disabled.
+      expect(find.text('削除'), findsOneWidget);
+      expect(find.text('この回を削除'), findsNothing);
+      final timeChange = tester.widget<OutlinedButton>(
+        find.ancestor(
+          of: find.text('時刻を変更'),
+          matching: find.byType(OutlinedButton),
+        ),
+      );
+      expect(timeChange.onPressed, isNull);
+    },
+  );
 
   testWidgets('conflict warning can be accepted', (tester) async {
     usePhoneSize(tester);
