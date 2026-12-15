@@ -5,6 +5,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -309,6 +310,75 @@ void main() {
       expect(d.notifyRecovery, isFalse);
     });
   });
+  // The Android health notices are Kotlin-side and
+  // there is no Kotlin unit-test harness, so the badge
+  // fix (plan 214) is guarded by reading the native
+  // sources: a leftover notice is what kept the
+  // launcher badge up after a manual launch.
+  group('Android health notification clearing (plan 214)', () {
+    final health = File(
+      'android/app/src/main/kotlin/com/markun/tmhb/DiagnosticsHealth.kt',
+    ).readAsStringSync();
+    final activity = File(
+      'android/app/src/main/kotlin/com/markun/tmhb/MainActivity.kt',
+    ).readAsStringSync();
+
+    test('notification ids are named constants', () {
+      expect(health, contains('NOTIFICATION_ID_ABNORMAL = 4201'));
+      expect(health, contains('NOTIFICATION_ID_RECOVERY = 4202'));
+      expect(health, isNot(contains('4201 else 4202')));
+    });
+
+    test('cancelNotifications clears both notices', () {
+      expect(health, contains('fun cancelNotifications(context: Context)'));
+      expect(
+        health,
+        contains('cancelNotification(context, NOTIFICATION_ID_ABNORMAL)'),
+      );
+      expect(
+        health,
+        contains('cancelNotification(context, NOTIFICATION_ID_RECOVERY)'),
+      );
+    });
+
+    test('opening the app clears the notices (badge)', () {
+      expect(activity, contains('override fun onResume()'));
+      expect(activity, contains('DiagnosticsHealth.cancelNotifications(this)'));
+    });
+
+    test('disabling monitoring clears leftover notices', () {
+      final sync = health.substring(
+        health.indexOf('fun syncConfig'),
+        health.indexOf('private fun pendingIntent'),
+      );
+      expect(sync, contains('if (!enabled)'));
+      expect(sync, contains('cancelNotifications(context)'));
+    });
+
+    test('a transition clears the opposite notice first', () {
+      final check = health.substring(
+        health.indexOf('fun runCheck'),
+        health.indexOf('private fun probe'),
+      );
+      // Recovery path clears the abnormal notice, the
+      // abnormal path clears the recovery notice, and
+      // a reachable check with no notice still clears
+      // the stale abnormal one.
+      expect(
+        'cancelNotification(context, NOTIFICATION_ID_ABNORMAL)'
+            .allMatches(check)
+            .length,
+        greaterThanOrEqualTo(2),
+      );
+      expect(
+        'cancelNotification(context, NOTIFICATION_ID_RECOVERY)'
+            .allMatches(check)
+            .length,
+        greaterThanOrEqualTo(2),
+      );
+    });
+  });
+
   testWidgets('antenna Pro mode shows diagnosis in landscape', (tester) async {
     tester.view.physicalSize = const Size(1180, 820);
     tester.view.devicePixelRatio = 1.0;

@@ -43,6 +43,14 @@ object DiagnosticsHealth {
     private const val FAILURE_THRESHOLD = 2
     private const val COOLDOWN_MS = 30L * 60L * 1000L
 
+    // Notification ids for the two health notices. The
+    // launcher badge counts whatever notifications are
+    // still posted, so these are also the ids
+    // cancelNotifications clears when the app is opened
+    // (plan 214).
+    const val NOTIFICATION_ID_ABNORMAL = 4201
+    const val NOTIFICATION_ID_RECOVERY = 4202
+
     // ---- beep -------------------------------------------------
 
     @Volatile
@@ -170,6 +178,13 @@ object DiagnosticsHealth {
             schedule(context)
         } else {
             cancelSchedule(context)
+            if (!enabled) {
+                // Monitoring off: a leftover notice (and
+                // the launcher badge counting it) must
+                // not outlive the setting that produced
+                // it.
+                cancelNotifications(context)
+            }
         }
     }
 
@@ -258,6 +273,10 @@ object DiagnosticsHealth {
             if (notifyRecovery) editor.putLong("lastRecoveryNotifiedAtMs", now)
             editor.apply()
             if (notifyAbnormal) {
+                // Never leave both notices up: the stale
+                // recovery notice goes before the
+                // abnormal one is posted.
+                cancelNotification(context, NOTIFICATION_ID_RECOVERY)
                 showNotification(
                     context,
                     title = "nasne に接続できません",
@@ -266,6 +285,7 @@ object DiagnosticsHealth {
                     sound = sound,
                 )
             } else if (notifyRecovery) {
+                cancelNotification(context, NOTIFICATION_ID_ABNORMAL)
                 showNotification(
                     context,
                     title = "nasne が復旧しました",
@@ -273,6 +293,17 @@ object DiagnosticsHealth {
                     abnormal = false,
                     sound = sound,
                 )
+            } else if (reachable) {
+                // Reachable again (or still online) with
+                // no recovery notice — e.g. inside the
+                // cooldown. The abnormal notice is stale
+                // either way and must not keep the badge.
+                cancelNotification(context, NOTIFICATION_ID_ABNORMAL)
+            } else if (state == "offline") {
+                // Offline with the abnormal notice
+                // suppressed by the cooldown: the
+                // recovery notice is the stale one.
+                cancelNotification(context, NOTIFICATION_ID_RECOVERY)
             }
         }
     }
@@ -291,6 +322,25 @@ object DiagnosticsHealth {
         } finally {
             connection?.disconnect()
         }
+    }
+
+    /**
+     * Clears both health notifications. Opening the app
+     * is the acknowledgement: setAutoCancel only fires
+     * on a notification tap, so without this the notices
+     * (and the launcher badge counting them) stayed up
+     * after the viewer had already opened the app by
+     * hand (plan 214).
+     */
+    fun cancelNotifications(context: Context) {
+        cancelNotification(context, NOTIFICATION_ID_ABNORMAL)
+        cancelNotification(context, NOTIFICATION_ID_RECOVERY)
+    }
+
+    private fun cancelNotification(context: Context, id: Int) {
+        val manager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(id)
     }
 
     fun showNotification(
@@ -350,8 +400,18 @@ object DiagnosticsHealth {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && sound == "silent") {
             builder.setSilent(true)
         }
+        // The two notices are opposite states of one
+        // monitor; posting one always clears the other,
+        // whichever caller posts it.
+        cancelNotification(
+            context,
+            if (abnormal) NOTIFICATION_ID_RECOVERY else NOTIFICATION_ID_ABNORMAL,
+        )
         try {
-            manager.notify(if (abnormal) 4201 else 4202, builder.build())
+            manager.notify(
+                if (abnormal) NOTIFICATION_ID_ABNORMAL else NOTIFICATION_ID_RECOVERY,
+                builder.build(),
+            )
         } catch (e: SecurityException) {
             // Notification permission not granted; the
             // status line in settings still shows it.

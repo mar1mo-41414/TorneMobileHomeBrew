@@ -908,6 +908,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Opening the app acknowledges the health
+        // notices; clear them so the launcher badge
+        // does not linger after a manual launch
+        // (setAutoCancel only fires on a tap, plan 214).
+        DiagnosticsHealth.cancelNotifications(this)
+    }
+
     override fun onDestroy() {
         // The beep never outlives the activity.
         DiagnosticsHealth.beepStop()
