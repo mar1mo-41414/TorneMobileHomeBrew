@@ -37,6 +37,42 @@ import 'player_hwdec_policy.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
+/// Choice between sharing only the latest debug log and
+/// sharing every retained log. The options are full-width
+/// 64dp buttons: the previous SimpleDialogOption rows were
+/// small tap targets and hard to hit on a phone.
+class DebugLogShareChoiceDialog extends StatelessWidget {
+  const DebugLogShareChoiceDialog({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('デバッグログを共有'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 64,
+            child: FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('最新のログだけ共有', style: TextStyle(fontSize: 16)),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 64,
+            child: OutlinedButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('すべてのログを共有', style: TextStyle(fontSize: 16)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -545,19 +581,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
     final latestOnly = await showDialog<bool>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('デバッグログを共有'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('最新のログだけ共有'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('すべてのログを共有'),
-          ),
-        ],
-      ),
+      builder: (context) => const DebugLogShareChoiceDialog(),
     );
     if (latestOnly == null || !mounted) return;
     await _shareDebugLogs(origin, latestOnly: latestOnly);
