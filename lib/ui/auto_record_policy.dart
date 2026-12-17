@@ -5,7 +5,8 @@
 /// A rule says: programmes whose title / description matches a
 /// keyword (and none of the exclusion keywords), optionally
 /// narrowed by genre, channel, weekday and a time-of-day window,
-/// are reserved automatically on every registered nasne. Rules
+/// are reserved automatically on one of the registered nasne
+/// (the checker allocates across devices; plan 216). Rules
 /// are evaluated in list order — the list order *is* the priority
 /// order. A "once only" rule fires a single time and is then
 /// consumed (see the consumed record in app/auto_record_checker).

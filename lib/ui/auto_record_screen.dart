@@ -233,8 +233,7 @@ class _LastResultTile extends StatelessWidget {
             title: Text(created.title ?? '(タイトルなし)'),
             subtitle: Text(
               '${created.host} / ${created.channelName} / '
-              '${formatDateTimeJst(created.start)}'
-              '${created.hadConflict ? ' / 競合あり' : ''}',
+              '${formatDateTimeJst(created.start)}',
             ),
           ),
         for (final failure in result.failures)

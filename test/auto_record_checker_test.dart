@@ -21,27 +21,37 @@ const _scheduleChannel = ScheduleChannel(
 
 final _now = DateTime.utc(2026, 12, 7, 0);
 
-EpgEvent _event(String title, {int hoursFromNow = 2, int eventId = 1}) =>
-    EpgEvent(
-      eventId: eventId,
-      start: _now.add(Duration(hours: hoursFromNow)),
-      duration: const Duration(hours: 1),
-      title: title,
-    );
+EpgEvent _event(
+  String title, {
+  int hoursFromNow = 2,
+  int minutesFromNow = 0,
+  int eventId = 1,
+  int durationMinutes = 60,
+}) => EpgEvent(
+  eventId: eventId,
+  start: _now.add(Duration(hours: hoursFromNow, minutes: minutesFromNow)),
+  duration: Duration(minutes: durationMinutes),
+  title: title,
+);
 
 EpgGuide _guide(List<EpgEvent> events) => EpgGuide(
   broadcastingType: 2,
   services: [EpgServiceGuide(channel: _channel, events: events)],
 );
 
-RecordSchedule _existing(String id, DateTime start) => RecordSchedule(
+RecordSchedule _existing(
+  String id,
+  DateTime start, {
+  int durationSeconds = 3600,
+  String desiredMatchingId = '0x0,0x0,0x400,0x0',
+}) => RecordSchedule(
   id: id,
   start: start,
-  durationSeconds: 3600,
+  durationSeconds: durationSeconds,
   conditionId: '1',
   channel: _scheduleChannel,
   desiredQualityMode: 100,
-  desiredMatchingId: '0x0,0x0,0x400,0x0',
+  desiredMatchingId: desiredMatchingId,
   reservationCreatorId: '2000',
   priorityFlag: 0,
   recordDestinationId: 'HDD',
@@ -54,6 +64,7 @@ class _FakeSchedules implements ScheduleService {
   final List<NewRecordSchedule> created = [];
   final Map<DateTime, List<RecordSchedule>> conflictsByStart = {};
   final Set<DateTime> failCreateAt = {};
+  final Map<DateTime, String> failCreateCodeAt = {};
   bool failList = false;
   int _nextId = 900;
 
@@ -78,6 +89,10 @@ class _FakeSchedules implements ScheduleService {
     if (failCreateAt.contains(schedule.start)) {
       throw NasneError.soapFault(errorCode: '500', source: 'soap:create');
     }
+    final failCode = failCreateCodeAt[schedule.start];
+    if (failCode != null) {
+      throw NasneError.soapFault(errorCode: failCode, source: 'soap:create');
+    }
     created.add(schedule);
     items.add(_existing('${_nextId++}', schedule.start));
     return '$_nextId';
@@ -98,17 +113,20 @@ class _FakeSchedules implements ScheduleService {
 AutoRecordRule _rule(String id, String keyword, {bool onceOnly = false}) =>
     AutoRecordRule(id: id, keyword: keyword, onceOnly: onceOnly);
 
-AutoRecordTarget _target(_FakeSchedules service, List<EpgEvent> events) =>
-    AutoRecordTarget(
-      reg: const RegisteredNasne(
-        host: '192.168.0.10',
-        udn: 'uuid:test',
-        friendlyName: 'test',
-        macAddr: '00:11:22:33:44:55',
-      ),
-      guides: [_guide(events)],
-      schedules: service,
-    );
+AutoRecordTarget _target(
+  _FakeSchedules service,
+  List<EpgEvent> events, {
+  String host = '192.168.0.10',
+}) => AutoRecordTarget(
+  reg: RegisteredNasne(
+    host: host,
+    udn: 'uuid:test',
+    friendlyName: 'test',
+    macAddr: '00:11:22:33:44:55',
+  ),
+  guides: [_guide(events)],
+  schedules: service,
+);
 
 void main() {
   group('checker', () {
@@ -236,7 +254,7 @@ void main() {
       expect(result.summary, contains('失敗1件'));
     });
 
-    test('a conflict is reported but creation still proceeds', () async {
+    test('a conflict-list hit skips instead of failing', () async {
       final service = _FakeSchedules();
       final start = _now.add(const Duration(hours: 2));
       service.conflictsByStart[start] = [
@@ -250,8 +268,10 @@ void main() {
         ],
         now: _now,
       );
-      expect(result.createdCount, 1);
-      expect(result.created.single.hadConflict, isTrue);
+      expect(result.createdCount, 0);
+      expect(result.skippedConflicts, 1);
+      expect(result.failures, isEmpty);
+      expect(result.summary, contains('時間帯重なり1件をスキップ'));
     });
 
     test('the device cap stops creation before it is exceeded', () async {
@@ -268,6 +288,195 @@ void main() {
         now: _now,
       );
       expect(result.createdCount, 0);
+      expect(result.capReached, isTrue);
+    });
+
+    test('the same programme on two devices is created once', () async {
+      final first = _FakeSchedules();
+      final second = _FakeSchedules();
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', 'ニュース')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('ニュースA')], host: '192.168.0.10'),
+          _target(second, [_event('ニュースA')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 1);
+      expect(result.created.single.host, '192.168.0.10');
+      expect(first.created, hasLength(1));
+      expect(second.created, isEmpty);
+      expect(result.failures, isEmpty);
+    });
+
+    test(
+      'a reservation on the other device suppresses creation everywhere',
+      () async {
+        final start = _now.add(const Duration(hours: 2));
+        final first = _FakeSchedules();
+        final second = _FakeSchedules([_existing('1', start)]);
+        final result = await runAutoRecordCheck(
+          rules: [_rule('r1', 'ニュース', onceOnly: true)],
+          consumedOnce: const {},
+          targets: [
+            _target(first, [_event('ニュースA')], host: '192.168.0.10'),
+            _target(second, [_event('ニュースA')], host: '192.168.0.11'),
+          ],
+          now: _now,
+        );
+        expect(result.createdCount, 0);
+        expect(result.skippedDuplicates, 1);
+        expect(first.created, isEmpty);
+        expect(second.created, isEmpty);
+        expect(result.consumedOnce.keys, ['r1']);
+      },
+    );
+
+    test('event identity suppresses even when durations differ', () async {
+      final start = _now.add(const Duration(hours: 2));
+      final first = _FakeSchedules();
+      final second = _FakeSchedules([
+        _existing(
+          '1',
+          start,
+          durationSeconds: 1800,
+          desiredMatchingId: '0x0,0x0,0x400,0x1',
+        ),
+      ]);
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', 'ニュース')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('ニュースA')], host: '192.168.0.10'),
+          _target(second, [_event('ニュースA')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 0);
+      expect(result.skippedDuplicates, 1);
+    });
+
+    test('overlapping programmes spread across devices, then skip', () async {
+      final first = _FakeSchedules();
+      final second = _FakeSchedules();
+      final events = [
+        _event('映画A', eventId: 1),
+        _event('映画B', minutesFromNow: 15, eventId: 2),
+        _event('映画C', minutesFromNow: 30, eventId: 3),
+      ];
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, events, host: '192.168.0.10'),
+          _target(second, events, host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 2);
+      expect(result.created.map((c) => c.host), [
+        '192.168.0.10',
+        '192.168.0.11',
+      ]);
+      expect(result.skippedConflicts, 1);
+      expect(result.failures, isEmpty);
+    });
+
+    test('an existing overlap moves the candidate to a free device', () async {
+      final start = _now.add(const Duration(hours: 2));
+      final first = _FakeSchedules([
+        _existing('1', start.add(const Duration(minutes: 30))),
+      ]);
+      final second = _FakeSchedules();
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('映画A')], host: '192.168.0.10'),
+          _target(second, [_event('映画A')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 1);
+      expect(result.created.single.host, '192.168.0.11');
+      expect(result.skippedConflicts, 0);
+      expect(result.failures, isEmpty);
+    });
+
+    test('overlap on every device is a skip, not a failure', () async {
+      final start = _now.add(const Duration(hours: 2));
+      final busy = start.add(const Duration(minutes: 30));
+      final first = _FakeSchedules([_existing('1', busy)]);
+      final second = _FakeSchedules([_existing('2', busy)]);
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画', onceOnly: true)],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('映画A')], host: '192.168.0.10'),
+          _target(second, [_event('映画A')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 0);
+      expect(result.skippedConflicts, 1);
+      expect(result.failures, isEmpty);
+      expect(result.consumedOnce, isEmpty);
+    });
+
+    test('Fault 830 on one device retries on the next', () async {
+      final start = _now.add(const Duration(hours: 2));
+      final first = _FakeSchedules()..failCreateCodeAt[start] = '830';
+      final second = _FakeSchedules();
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('映画A')], host: '192.168.0.10'),
+          _target(second, [_event('映画A')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 1);
+      expect(result.created.single.host, '192.168.0.11');
+      expect(result.failures, isEmpty);
+    });
+
+    test('Fault 830 on every device is an overlap skip', () async {
+      final start = _now.add(const Duration(hours: 2));
+      final first = _FakeSchedules()..failCreateCodeAt[start] = '830';
+      final second = _FakeSchedules()..failCreateCodeAt[start] = '830';
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('映画A')], host: '192.168.0.10'),
+          _target(second, [_event('映画A')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 0);
+      expect(result.skippedConflicts, 1);
+      expect(result.failures, isEmpty);
+    });
+
+    test('the cap on one device moves the candidate to the next', () async {
+      final first = _FakeSchedules([
+        for (var i = 0; i < 100; i++)
+          _existing('$i', _now.add(Duration(days: 30, hours: i % 24))),
+      ]);
+      final second = _FakeSchedules();
+      final result = await runAutoRecordCheck(
+        rules: [_rule('r1', '映画')],
+        consumedOnce: const {},
+        targets: [
+          _target(first, [_event('映画A')], host: '192.168.0.10'),
+          _target(second, [_event('映画A')], host: '192.168.0.11'),
+        ],
+        now: _now,
+      );
+      expect(result.createdCount, 1);
+      expect(result.created.single.host, '192.168.0.11');
       expect(result.capReached, isTrue);
     });
 
