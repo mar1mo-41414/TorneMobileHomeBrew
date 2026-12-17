@@ -480,12 +480,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text('デバッグログを共有'),
                   subtitle: const Text(
                     '保存済みの診断ログファイルを共有シートで送ります'
-                    ' (再生イベントログは常時記録され、合わせて送られます)',
+                    ' (最新のログだけ、または全件を選べます)',
                   ),
                   enabled: !_sharingLogs,
                   onTap: _sharingLogs
                       ? null
-                      : () => _shareDebugLogs(tileContext),
+                      : () => _chooseShareDebugLogs(tileContext),
                 ),
               ),
           // The TV edition also writes the logs into
@@ -531,23 +531,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  /// Shares the recorded debug logs via the OS share sheet
-  /// (plan 46). The tile's global rect anchors the iPad popover
-  /// presentation; Android ignores it.
-  Future<void> _shareDebugLogs(BuildContext tileContext) async {
-    final sharer = ref.read(debugLogSharerProvider);
-    if (sharer == null || _sharingLogs) return;
+  /// Asks whether to share only the latest debug log or every
+  /// retained one, then shares. Verification rounds send one
+  /// log at a time; attaching all ten retained logs each time
+  /// is noise, so the latest-only choice comes first.
+  Future<void> _chooseShareDebugLogs(BuildContext tileContext) async {
+    // Anchor rect first: the tile context must not be used
+    // across the dialog's async gap.
     Rect? origin;
     final renderObject = tileContext.findRenderObject();
     if (renderObject is RenderBox && renderObject.hasSize) {
       origin = renderObject.localToGlobal(Offset.zero) & renderObject.size;
     }
+    final latestOnly = await showDialog<bool>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('デバッグログを共有'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('最新のログだけ共有'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('すべてのログを共有'),
+          ),
+        ],
+      ),
+    );
+    if (latestOnly == null || !mounted) return;
+    await _shareDebugLogs(origin, latestOnly: latestOnly);
+  }
+
+  /// Shares the recorded debug logs via the OS share sheet
+  /// (plan 46). The tile's global rect anchors the iPad popover
+  /// presentation; Android ignores it.
+  Future<void> _shareDebugLogs(Rect? origin, {bool latestOnly = false}) async {
+    final sharer = ref.read(debugLogSharerProvider);
+    if (sharer == null || _sharingLogs) return;
     setState(() => _sharingLogs = true);
     try {
-      final outcome = await sharer.share(origin: origin);
+      final outcome = await sharer.share(
+        origin: origin,
+        latestOnly: latestOnly,
+      );
       ref.read(diagLogProvider)(
         DiagCategory.ui,
-        'debug log share: outcome=${outcome.name}',
+        'debug log share: outcome=${outcome.name} '
+        'latestOnly=$latestOnly',
       );
       if (!mounted) return;
       final message = switch (outcome) {
