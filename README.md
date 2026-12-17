@@ -4,7 +4,7 @@ Sony のサポート終了後も、公式ファームウェアの nasne をス�
 
 ## 現状
 
-v1.6.0 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は GitHub Releases から入手できます。
+v1.6.1 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は GitHub Releases から入手できます。
 
 ## 機能
 
@@ -43,7 +43,7 @@ Buffalo 製の nasne には、現時点では対応していません。今後�
 
 ### Android
 
-APK を直接インストールしてください (提供元不明アプリのインストール許可が必要です)。Android TV / Fire TV 向けには TV 版 APK (TorneMobileHomeBrew-tv-1.6.0.apk) を用意しています。
+APK を直接インストールしてください (提供元不明アプリのインストール許可が必要です)。Android TV / Fire TV 向けには TV 版 APK (TorneMobileHomeBrew-tv-1.6.1.apk) を用意しています。
 
 ### Mac (デスクトップ版)
 
@@ -53,7 +53,7 @@ Mac 版では再生のたびにキーチェーンのパスワードを聞かれ�
 
 ### Windows (デスクトップ版)
 
-Releases から Windows 版の zip をダウンロードし、展開して `TorneMobileHomeBrew-windows-1.6.0/tmhb.exe` を起動してください。
+Releases から Windows 版の zip をダウンロードし、展開して `TorneMobileHomeBrew-windows-1.6.1/tmhb.exe` を起動してください。
 
 ### Linux (デスクトップ版)
 
