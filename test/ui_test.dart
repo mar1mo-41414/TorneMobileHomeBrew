@@ -409,6 +409,20 @@ class FakeTitles implements TitleCatalogService {
     return bytes == null ? null : Uint8List.fromList(bytes);
   }
 
+  /// Seek-preview maps by title id (plan 220); absent
+  /// titles answer an empty map.
+  final Map<String, List<Duration>> thumbnailMaps = {};
+
+  @override
+  Future<List<Duration>> fetchThumbnailMap(String id) async =>
+      thumbnailMaps[id] ?? const [];
+
+  @override
+  Future<Uint8List?> fetchThumbnailEntry(String id, int entry) async {
+    final bytes = thumbnails[id];
+    return bytes == null ? null : Uint8List.fromList(bytes);
+  }
+
   /// Resume positions reported by a closing player (plan 102).
   final List<(String, Duration)> resumePositions = [];
 

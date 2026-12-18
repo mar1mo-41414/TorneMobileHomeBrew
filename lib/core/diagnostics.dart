@@ -76,6 +76,10 @@ enum DiagCategory {
   /// duplicate skips, cap stops, failures and rule saves
   /// (plan 192).
   autoRecord,
+
+  /// Seek-bar thumbnail preview: the position map load and
+  /// the per-entry frame fetches while dragging (plan 220).
+  seekPreview,
 }
 
 /// A category-filtered diagnostics sink handle.
@@ -87,9 +91,7 @@ class DiagLog {
   const DiagLog(this._write, this._isEnabled);
 
   /// A logger that discards everything.
-  const DiagLog.none()
-      : _write = _discard,
-        _isEnabled = _never;
+  const DiagLog.none() : _write = _discard, _isEnabled = _never;
 
   static void _discard(DiagCategory category, String message) {}
 

@@ -85,6 +85,63 @@ int? thumbnailEntryCount(List<int> mapPayload) {
   return count;
 }
 
+/// The entry positions of a `thumbnailMapGet` payload, in
+/// recording time (plan 220, measured on stock units).
+///
+/// Each value after the count is an absolute stream
+/// position in 512/90000-second units — the 90 kHz PTS
+/// clock divided by 512 — taken modulo 2^24: consecutive
+/// entries differ by about 2,639 units (15 seconds), and
+/// a long recording's values wrap past 2^24 back to small
+/// numbers mid-map. Entry 0 sits at the head of the
+/// recording (plan 99's frame correlation), so positions
+/// are the unwrapped differences from the first value.
+/// Returns an empty list for a payload that does not hold
+/// the entries it declares.
+List<Duration> parseThumbnailMap(List<int> mapPayload) {
+  final count = thumbnailEntryCount(mapPayload);
+  if (count == null || count == 0) return const [];
+  final data = ByteData.sublistView(
+    mapPayload is Uint8List ? mapPayload : Uint8List.fromList(mapPayload),
+  );
+  const wrap = 1 << 24;
+  final positions = <Duration>[];
+  var previous = data.getUint32(4, Endian.big) % wrap;
+  var elapsedUnits = 0;
+  positions.add(Duration.zero);
+  for (var i = 1; i < count; i++) {
+    final value = data.getUint32(4 + 4 * i, Endian.big) % wrap;
+    elapsedUnits += (value - previous) % wrap;
+    previous = value;
+    positions.add(
+      Duration(microseconds: elapsedUnits * 512 * 1000000 ~/ 90000),
+    );
+  }
+  return positions;
+}
+
+/// The entry whose position is nearest [target] in a
+/// [parseThumbnailMap] list (ascending). Null for an empty
+/// list. A target past the last entry names the last one;
+/// ties go to the earlier entry.
+int? thumbnailEntryForPosition(List<Duration> positions, Duration target) {
+  if (positions.isEmpty) return null;
+  var lo = 0;
+  var hi = positions.length - 1;
+  while (lo < hi) {
+    final mid = (lo + hi) ~/ 2;
+    if (positions[mid] < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == 0) return 0;
+  final before = target - positions[lo - 1];
+  final after = positions[lo] - target;
+  return after < before ? lo : lo - 1;
+}
+
 /// Decrypts a `recordedContentThumbnailGet` payload
 /// (AES-128-CBC, app-common key, zero IV) and converts the
 /// 360x240 UYVY plaintext to a 24-bit BMP. Returns null for

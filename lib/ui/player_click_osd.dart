@@ -13,15 +13,10 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-String formatPlayerOsdTime(Duration value) {
-  final total = math.max(0, value.inSeconds);
-  final hours = total ~/ 3600;
-  final minutes = (total % 3600) ~/ 60;
-  final seconds = total % 60;
-  final mm = minutes.toString().padLeft(2, '0');
-  final ss = seconds.toString().padLeft(2, '0');
-  return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
-}
+import 'format.dart';
+import 'player_seek_preview.dart';
+
+String formatPlayerOsdTime(Duration value) => formatPlaybackPosition(value);
 
 class PlayerClickOsd extends StatefulWidget {
   const PlayerClickOsd({
@@ -36,6 +31,7 @@ class PlayerClickOsd extends StatefulWidget {
     required this.live,
     required this.chapters,
     required this.seekable,
+    this.seekPreview,
     required this.volume,
     required this.muted,
     required this.jikkyoAvailable,
@@ -64,6 +60,11 @@ class PlayerClickOsd extends StatefulWidget {
   final bool live;
   final List<Duration> chapters;
   final ValueListenable<bool> seekable;
+
+  /// The seek-bar thumbnail preview's state (plan 220),
+  /// or null — live viewing and unwired callers drag
+  /// without a preview card.
+  final SeekPreviewController? seekPreview;
   final double volume;
   final bool muted;
   final bool jikkyoAvailable;
@@ -89,6 +90,10 @@ class _PlayerClickOsdState extends State<PlayerClickOsd> {
   Timer? _hideTimer;
   bool _visible = false;
   double? _dragSeconds;
+  Duration _dragDuration = Duration.zero;
+  int? _previewEntry;
+  Uint8List? _previewImage;
+  bool _previewMapRetried = false;
 
   @override
   void dispose() {
@@ -167,13 +172,24 @@ class _PlayerClickOsdState extends State<PlayerClickOsd> {
                 max: maxSeconds,
                 onChanged: enabled
                     ? (value) {
-                        setState(() => _dragSeconds = value);
+                        setState(() {
+                          _dragSeconds = value;
+                          _dragDuration = duration;
+                        });
+                        _followPreview(
+                          Duration(milliseconds: (value * 1000).round()),
+                        );
                         _poke();
                       }
                     : null,
                 onChangeEnd: enabled
                     ? (value) {
-                        setState(() => _dragSeconds = null);
+                        setState(() {
+                          _dragSeconds = null;
+                          _previewEntry = null;
+                          _previewImage = null;
+                          _previewMapRetried = false;
+                        });
                         widget.onSeek(
                           Duration(milliseconds: (value * 1000).round()),
                         );
@@ -220,6 +236,60 @@ class _PlayerClickOsdState extends State<PlayerClickOsd> {
         );
       },
     );
+  }
+
+  /// Follows the drag to [target] for the preview card
+  /// (plan 220): the time is the slider's own, the frame
+  /// follows when it lands and the previous frame stays
+  /// up meanwhile. The same arrangement as the stock
+  /// controls' overlay, fed by this slider's callbacks.
+  void _followPreview(Duration target) {
+    final controller = widget.seekPreview;
+    if (controller == null) return;
+    final entry = controller.entryFor(target);
+    if (entry == null) {
+      // Time only until the map lands; one retry per drag
+      // (see SeekPreviewOverlay for why not more).
+      if (controller.positions == null && !_previewMapRetried) {
+        _previewMapRetried = true;
+        unawaited(
+          controller.ensureMap().then((_) {
+            if (mounted && _dragSeconds != null) {
+              _followPreview(
+                Duration(milliseconds: (_dragSeconds! * 1000).round()),
+              );
+            }
+          }),
+        );
+      }
+      return;
+    }
+    if (entry == _previewEntry) return;
+    _previewEntry = entry;
+    final cached = controller.cachedEntry(entry);
+    if (cached != null) {
+      setState(() => _previewImage = cached);
+      return;
+    }
+    unawaited(
+      controller.entryImage(entry).then((bytes) {
+        if (!mounted || bytes == null) return;
+        if (_previewEntry != entry || _dragSeconds == null) return;
+        setState(() => _previewImage = bytes);
+      }),
+    );
+  }
+
+  @override
+  void didUpdateWidget(PlayerClickOsd oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.seekPreview != widget.seekPreview) {
+      // The title changed under the player (plan 220).
+      _previewEntry = null;
+      _previewImage = null;
+      final controller = widget.seekPreview;
+      if (controller != null) unawaited(controller.ensureMap());
+    }
   }
 
   Widget _menu() {
@@ -414,6 +484,43 @@ class _PlayerClickOsdState extends State<PlayerClickOsd> {
             const Positioned.fill(child: SizedBox.expand()),
             if (_visible)
               Positioned(left: 0, right: 0, bottom: 0, child: _menu()),
+            // The seek preview card (plan 220), above the
+            // menu's seek row while dragging. The menu is
+            // bottom-anchored; the offset clears its
+            // button row and seek row.
+            if (_visible &&
+                _dragSeconds != null &&
+                widget.seekPreview != null &&
+                _dragDuration > Duration.zero)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final fraction =
+                          (_dragSeconds! * 1000 / _dragDuration.inMilliseconds)
+                              .clamp(0.0, 1.0)
+                              .toDouble();
+                      return Stack(
+                        children: [
+                          Positioned(
+                            left: seekPreviewCardLeft(
+                              thumbX: constraints.maxWidth * fraction,
+                              areaWidth: constraints.maxWidth,
+                            ),
+                            bottom: 108,
+                            child: SeekPreviewCard(
+                              image: _previewImage,
+                              position: Duration(
+                                milliseconds: (_dragSeconds! * 1000).round(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
           ],
         ),
       ),

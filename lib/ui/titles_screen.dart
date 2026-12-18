@@ -77,6 +77,7 @@ import 'player_chase_policy.dart';
 import 'player_next_episode_policy.dart';
 import 'player_playlist_policy.dart';
 import 'player_screen.dart';
+import 'player_seek_preview.dart';
 import 'title_list_filter.dart';
 import 'title_selection_policy.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
@@ -323,6 +324,22 @@ Future<void> deleteRecordedTitlesBulk({
 /// Non-dismissible — the deletions behind it are already
 /// committed one by one, and there is no cancel that
 /// could give a deleted title back.
+/// The seek-bar thumbnail preview's frame source for a
+/// title on [reg] (plan 220): the unit's thumbnail map
+/// and frames, through the title catalog. The service is
+/// resolved once here; the player asks the factory again
+/// when playback advances to another title.
+SeekThumbnailSource Function(RecordedTitle) seekThumbnailSourceFor(
+  WidgetRef ref,
+  RegisteredNasne reg,
+) {
+  final titles = ref.read(deviceServicesProvider(reg)).titles;
+  return (title) => SeekThumbnailSource(
+    loadMap: () => titles.fetchThumbnailMap(title.id),
+    loadEntry: (entry) => titles.fetchThumbnailEntry(title.id, entry),
+  );
+}
+
 class _BulkDeleteProgressDialog extends StatelessWidget {
   const _BulkDeleteProgressDialog({
     required this.progress,
@@ -732,6 +749,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
           title: first.title,
           session: session,
           currentEpisode: first,
+          seekThumbnailSourceFor: seekThumbnailSourceFor(ref, widget.reg),
           continuousPlaylist: true,
           nextEpisode: continuousPlaylistFollowing(queue, first),
           onPlayNextEpisode: (episode) => _startPlaylistTitle(queue, episode),
@@ -780,7 +798,8 @@ class _TitleListState extends ConsumerState<_TitleList> {
     final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
     if (!engine.isSupported) return null;
     final quality = ref.read(playbackQualityProvider);
-    final res = episode.res.resForPreferredQuality(quality) ?? episode.res.first;
+    final res =
+        episode.res.resForPreferredQuality(quality) ?? episode.res.first;
     final session = await engine.startPlayback(episode, res);
     _playlistCurrent = episode;
     final index = queue.indexWhere((t) => t.id == episode.id);
@@ -1777,6 +1796,11 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
                 title.id,
                 durationSeconds: title.scheduledDurationSeconds ?? 0,
               ),
+          // The seek-bar thumbnail preview (plan 220);
+          // a chase title still recording simply has a
+          // shorter map, and a missing one shows the
+          // drag time alone.
+          seekThumbnailSourceFor: seekThumbnailSourceFor(ref, reg),
           // Next-episode autoplay (fork import): the setting
           // gates whether a next episode is offered at all; the
           // player only ever sees an offered episode. A chase

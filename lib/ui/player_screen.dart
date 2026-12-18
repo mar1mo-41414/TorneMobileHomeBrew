@@ -240,6 +240,7 @@ import 'player_live_timeshift_policy.dart';
 import 'player_mini_guide.dart';
 import 'player_resume_policy.dart';
 import 'player_safe_area_policy.dart';
+import 'player_seek_preview.dart';
 import 'player_seek_policy.dart';
 import 'player_next_episode_policy.dart';
 import 'player_speed_policy.dart';
@@ -332,6 +333,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     this.initialStart,
     this.onResumePosition,
     this.loadChapters,
+    this.seekThumbnailSourceFor,
     this.zapTargets,
     this.zapIndex = 0,
     this.miniGuideReg,
@@ -400,6 +402,16 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// logged and dropped: chapters decorate playback and
   /// must not delay or fail it.
   final Future<List<Duration>> Function()? loadChapters;
+
+  /// Where the seek-bar thumbnail preview's frames come
+  /// from (plan 220), by the title being played: the
+  /// factory is asked again when playback advances to
+  /// another title (next episode, playlist, chase
+  /// follow), so the preview always names the title on
+  /// screen. Null — live viewing, and callers that do not
+  /// wire it — leaves the drag without a preview.
+  final SeekThumbnailSource Function(RecordedTitle title)?
+  seekThumbnailSourceFor;
 
   /// The channels the viewer can move between without
   /// leaving the player (live viewing only, owner request
@@ -619,6 +631,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// of the transport rows and the ticks off the seek
   /// bar.
   List<Duration> _chapters = const [];
+
+  /// The seek-bar thumbnail preview's per-title state
+  /// (plan 220), built lazily for the title on screen and
+  /// rebuilt when that title changes. See
+  /// [_seekPreviewController].
+  SeekPreviewController? _seekPreview;
+  String? _seekPreviewTitleId;
 
   /// Chapter presses gathered into one seek (KAI fork
   /// import; see ChapterSeekCoalescer): a burst of presses
@@ -3356,6 +3375,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         live: widget.live,
         chapters: _chapters,
         seekable: _seekable,
+        seekPreview: _seekPreviewController(),
         volume: _lastVolume,
         muted: _lastMuted,
         jikkyoAvailable: _jikkyoAvailable,
@@ -3376,27 +3396,45 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         onToggleFullscreen: () => state.toggleFullscreen(),
       );
     }
-    return _chapters.isEmpty
-        ? AdaptiveVideoControls(state)
-        : _controlsWithChapterTicks(state);
-  }
-
-  /// The video controls with the chapter ticks overlaid
-  /// on the seek bar (plan 112): the stock adaptive
-  /// controls, plus the ticks layer aligned to their
-  /// seek bar. Only built while the title has chapter
-  /// points — the plain adaptive controls serve live
-  /// viewing and chapterless recordings, exactly as
-  /// before.
-  Widget _controlsWithChapterTicks(VideoState state) {
+    final preview = _seekPreviewController();
+    if (_chapters.isEmpty && preview == null) {
+      return AdaptiveVideoControls(state);
+    }
     return Stack(
       children: [
         AdaptiveVideoControls(state),
-        Positioned.fill(
-          child: _ChapterTicksOverlay(player: _player, chapters: _chapters),
-        ),
+        if (_chapters.isNotEmpty)
+          Positioned.fill(
+            child: _ChapterTicksOverlay(player: _player, chapters: _chapters),
+          ),
+        if (preview != null)
+          Positioned.fill(
+            child: SeekPreviewOverlay(
+              player: _player,
+              controller: preview,
+              seekable: _seekable,
+            ),
+          ),
       ],
     );
+  }
+
+  /// The seek-bar preview state for the title on screen
+  /// (plan 220), or null when there is none: live
+  /// viewing, no factory wired, or no known title. The
+  /// controller is rebuilt when the title changes under
+  /// the player, so a next-episode advance never shows
+  /// the finished title's frames.
+  SeekPreviewController? _seekPreviewController() {
+    if (widget.live) return null;
+    final factory = widget.seekThumbnailSourceFor;
+    final episode = _currentEpisode;
+    if (factory == null || episode == null) return null;
+    if (_seekPreviewTitleId != episode.id) {
+      _seekPreviewTitleId = episode.id;
+      _seekPreview = SeekPreviewController(factory(episode), _diag);
+    }
+    return _seekPreview;
   }
 
   /// The TV variant's video controls (plan 147): the

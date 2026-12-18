@@ -234,9 +234,40 @@ class SoapTitleCatalogService implements TitleCatalogService {
       if (embedded != null) return embedded;
       final count = thumbnailEntryCount(mapRaw);
       if (count == null || count == 0) return null;
+      return await fetchThumbnailEntry(id, 0);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<Duration>> fetchThumbnailMap(String id) async {
+    // The position map behind the seek-bar preview
+    // (plan 220): absolute stream positions, unwrapped to
+    // recording time by parseThumbnailMap. Every failure
+    // is simply "no preview".
+    try {
+      final mapRaw = await _webApi.getBytes(
+        WebApiEndpoints.thumbnailMapGet,
+        params: {'id': id},
+      );
+      return parseThumbnailMap(mapRaw);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<Uint8List?> fetchThumbnailEntry(String id, int entry) async {
+    // One frame by entry index (plan 220). The unit
+    // answers an out-of-range entry with HTTP 500 and an
+    // empty body (measured), which the transport surfaces
+    // as an error — caught here as "no frame", like every
+    // other failure.
+    try {
       final raw = await _webApi.getBytes(
         WebApiEndpoints.recordedContentThumbnailGet,
-        params: {'id': id, 'thumbnailEntryId': '0'},
+        params: {'id': id, 'thumbnailEntryId': '$entry'},
       );
       return extractThumbnailImage(raw) ?? decodeThumbnailPayload(raw);
     } catch (_) {

@@ -139,6 +139,20 @@ abstract interface class TitleCatalogService {
   /// as null, never as an error the list has to handle.
   Future<Uint8List?> fetchThumbnail(String id);
 
+  /// The title's thumbnail entry positions in recording
+  /// time (plan 220): the `thumbnailMapGet` position map,
+  /// parsed by parseThumbnailMap. One entry roughly every
+  /// 15 seconds, entry 0 at the head. Best-effort in the
+  /// [fetchThumbnail] sense: any failure answers an empty
+  /// list, never an error playback has to handle.
+  Future<List<Duration>> fetchThumbnailMap(String id);
+
+  /// One thumbnail frame by entry index (plan 220), decoded
+  /// to image bytes like [fetchThumbnail]'s. An entry past
+  /// the map's end is an HTTP 500 on the unit (measured);
+  /// that, like every other failure, answers null.
+  Future<Uint8List?> fetchThumbnailEntry(String id, int entry);
+
   /// Reports where playback of a title stopped, so the unit's
   /// resume point (the XSRS `lastPlaybackTime` resumePoint the
   /// list reads back) follows the viewer across clients

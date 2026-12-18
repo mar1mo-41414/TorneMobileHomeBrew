@@ -130,6 +130,74 @@ void main() {
     });
   });
 
+  group('parseThumbnailMap', () {
+    // Values measured on a stock unit (plan 220): a
+    // 1,794-second title whose map wraps past 2^24 at the
+    // fifth entry. The unit is 512/90000 s, so the
+    // ~2,639-unit steps are ~15 s.
+    List<int> mapOf(List<int> values) {
+      final out = <int>[];
+      void u32(int v) => out.addAll([
+        (v >> 24) & 0xFF,
+        (v >> 16) & 0xFF,
+        (v >> 8) & 0xFF,
+        v & 0xFF,
+      ]);
+      u32(values.length);
+      values.forEach(u32);
+      return out;
+    }
+
+    test('entry 0 is the head and steps are about 15 seconds', () {
+      final positions = parseThumbnailMap(
+        mapOf([54106034, 54108673, 54111312, 54113952]),
+      );
+      expect(positions.length, 4);
+      expect(positions.first, Duration.zero);
+      expect(positions[1].inMilliseconds, closeTo(15017, 5));
+      expect(positions[3].inSeconds, closeTo(45, 1));
+    });
+
+    test('values wrap modulo 2^24 mid-map', () {
+      final positions = parseThumbnailMap(
+        mapOf([67098556, 67101195, 67103835, 67106474, 50331897, 50334536]),
+      );
+      expect(positions.length, 6);
+      for (var i = 1; i < positions.length; i++) {
+        final step = positions[i] - positions[i - 1];
+        expect(step.inSeconds, closeTo(15, 1), reason: 'step $i');
+      }
+    });
+
+    test('empty and truncated payloads yield no positions', () {
+      expect(parseThumbnailMap(const []), isEmpty);
+      expect(parseThumbnailMap(mapOf(const [])), isEmpty);
+      expect(parseThumbnailMap(const [0, 0, 0, 3, 0, 0]), isEmpty);
+    });
+
+    test('the nearest entry names the drag position', () {
+      final positions = [
+        Duration.zero,
+        const Duration(seconds: 15),
+        const Duration(seconds: 30),
+      ];
+      expect(thumbnailEntryForPosition(positions, Duration.zero), 0);
+      expect(
+        thumbnailEntryForPosition(positions, const Duration(seconds: 7)),
+        0,
+      );
+      expect(
+        thumbnailEntryForPosition(positions, const Duration(seconds: 8)),
+        1,
+      );
+      expect(
+        thumbnailEntryForPosition(positions, const Duration(minutes: 9)),
+        2,
+      );
+      expect(thumbnailEntryForPosition(const [], Duration.zero), isNull);
+    });
+  });
+
   group('decodeThumbnailPayload', () {
     // The key is duplicated here on purpose: the fixture is
     // encrypted with the plan 99 app-common key so the test

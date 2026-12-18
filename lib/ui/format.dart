@@ -62,6 +62,17 @@ String formatDurationSeconds(int seconds) {
   return rest == 0 ? '$h時間' : '$h時間$rest分';
 }
 
+/// Playback position text: `01:05` / `1:02:03`.
+String formatPlaybackPosition(Duration value) {
+  final total = value.inSeconds < 0 ? 0 : value.inSeconds;
+  final hours = total ~/ 3600;
+  final minutes = (total % 3600) ~/ 60;
+  final seconds = total % 60;
+  return hours > 0
+      ? '$hours:${_two(minutes)}:${_two(seconds)}'
+      : '${_two(minutes)}:${_two(seconds)}';
+}
+
 /// Human-readable byte size (binary units).
 String formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
