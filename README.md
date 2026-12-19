@@ -4,7 +4,9 @@ Sony のサポート終了後も、公式ファームウェアの nasne をス�
 
 ## 現状
 
-v1.6.1 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は GitHub Releases から入手できます。
+v1.6.1 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は [GitHub Releases](https://github.com/mar1mo-41414/TorneMobileHomeBrew/releases) から入手できます。
+
+なお、安定版には修正済みのバグが残っていることがあります。修正や新機能は先に dev 版へ入るため、**おすすめは dev 版**です。dev 版は Releases のプレリリース「[開発版 (dev)](https://github.com/mar1mo-41414/TorneMobileHomeBrew/releases/tag/dev)」から入手できます。
 
 ## 機能
 
