@@ -36,6 +36,14 @@
 ///    controls first, the way TV players treat back.
 ///  * Media keys (play / pause / fast-forward / rewind)
 ///    act directly, with the controls coming up alongside.
+///  * The subtitle toggle joins the bar's right end when
+///    the stream carries a caption track. Its standard-
+///    variant home is an app-bar action, but the parking
+///    node and the bar's focus scope deliberately keep the
+///    remote off the app bar — so on TV the app-bar button
+///    can never be reached, and the toggle has to live
+///    inside the bar (the Google TV Streamer field report
+///    behind this).
 ///
 /// The standard variant never builds this widget: it keeps
 /// the stock adaptive controls exactly as before.
@@ -77,6 +85,8 @@ class TvVideoControls extends StatefulWidget {
     required this.onSeek,
     required this.onToggleFullscreen,
     required this.isFullscreen,
+    this.subtitlesOn = false,
+    this.onToggleSubtitles,
   });
 
   /// The player's playing / position / duration streams,
@@ -129,6 +139,15 @@ class TvVideoControls extends StatefulWidget {
   /// Whether the video is currently fullscreen, read at
   /// build time for the fullscreen button's icon.
   final bool Function() isFullscreen;
+
+  /// The caption toggle's current state, for its icon.
+  final bool subtitlesOn;
+
+  /// The subtitle toggle, or null while the stream carries
+  /// no caption track — the button then stays out of the
+  /// row entirely, as the app-bar button does in the
+  /// standard variant.
+  final VoidCallback? onToggleSubtitles;
 
   @override
   State<TvVideoControls> createState() => _TvVideoControlsState();
@@ -354,9 +373,10 @@ class _TvVideoControlsState extends State<TvVideoControls> {
   /// The button row: chapter and ±10 s skips flanking
   /// play/pause for recordings (the stock Material row's
   /// arrangement), play/pause alone for live, and the
-  /// fullscreen button at the right end in both. Skips
-  /// follow the seekable signal, disabled and dimmed
-  /// while the stream is not seekable.
+  /// subtitle toggle (when the stream has captions) and
+  /// the fullscreen button at the right end in both.
+  /// Skips follow the seekable signal, disabled and
+  /// dimmed while the stream is not seekable.
   Widget _buildButtonRow(bool seekable) {
     return Row(
       children: [
@@ -401,6 +421,18 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             icon: const Icon(Icons.fast_forward),
           ),
         const Spacer(),
+        if (widget.onToggleSubtitles != null)
+          IconButton(
+            tooltip: '字幕',
+            iconSize: 32,
+            color: Colors.white,
+            onPressed: widget.onToggleSubtitles,
+            icon: Icon(
+              widget.subtitlesOn
+                  ? Icons.closed_caption
+                  : Icons.closed_caption_off,
+            ),
+          ),
         IconButton(
           tooltip: widget.isFullscreen() ? '全画面を終了' : '全画面',
           iconSize: 32,

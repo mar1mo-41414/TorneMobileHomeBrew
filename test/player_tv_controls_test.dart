@@ -27,12 +27,18 @@ class _Fake {
   int plays = 0;
   int pauses = 0;
   int fullscreenToggles = 0;
+  int subtitleToggles = 0;
   bool fullscreen = false;
   final List<Duration> skips = [];
   final List<bool> chapterSeeks = [];
   final List<Duration> seeks = [];
 
-  Widget build({bool live = false, List<Duration> chapters = const []}) {
+  Widget build({
+    bool live = false,
+    List<Duration> chapters = const [],
+    bool subtitles = false,
+    bool subtitlesOn = false,
+  }) {
     return MaterialApp(
       home: Scaffold(
         body: TvVideoControls(
@@ -53,6 +59,8 @@ class _Fake {
           onSeek: seeks.add,
           onToggleFullscreen: () => fullscreenToggles++,
           isFullscreen: () => fullscreen,
+          subtitlesOn: subtitlesOn,
+          onToggleSubtitles: subtitles ? () => subtitleToggles++ : null,
         ),
       ),
     );
@@ -157,9 +165,7 @@ void main() {
     expect(fake.skips, isEmpty);
   });
 
-  testWidgets('the focused seek bar seeks with left and right', (
-    tester,
-  ) async {
+  testWidgets('the focused seek bar seeks with left and right', (tester) async {
     final fake = _Fake();
     await tester.pumpWidget(fake.build());
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -292,6 +298,53 @@ void main() {
     expect(fake.seeks, isEmpty);
     expect(fake.skips, isEmpty);
     expect(fake.fullscreenToggles, 1);
+  });
+
+  testWidgets('the subtitle toggle sits in the bar and the D-pad reaches it', (
+    tester,
+  ) async {
+    final fake = _Fake();
+    await tester.pumpWidget(fake.build(subtitles: true));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byTooltip('字幕'), findsOneWidget);
+    expect(find.byIcon(Icons.closed_caption_off), findsOneWidget);
+
+    // Right from play/pause crosses +10 s to the subtitle
+    // toggle at the row's right end; OK presses it. The
+    // app-bar button this replaces is unreachable by
+    // remote, which is the field report behind the button.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(fake.subtitleToggles, 1);
+    expect(fake.skips, isEmpty);
+    expect(fake.fullscreenToggles, 0);
+
+    // One more right lands on fullscreen.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(fake.fullscreenToggles, 1);
+  });
+
+  testWidgets('no caption track, no subtitle button in the bar', (
+    tester,
+  ) async {
+    final fake = _Fake();
+    await tester.pumpWidget(fake.build());
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byTooltip('字幕'), findsNothing);
+    expect(find.byTooltip('全画面'), findsOneWidget);
   });
 
   testWidgets('the playing stream drives the play/pause icon', (tester) async {

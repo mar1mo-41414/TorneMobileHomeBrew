@@ -3462,6 +3462,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       onSeek: _seekToPosition,
       onToggleFullscreen: () => state.toggleFullscreen(),
       isFullscreen: () => state.isFullscreen(),
+      // The caption toggle rides inside the TV bar: the
+      // app-bar button above is unreachable by remote in
+      // this variant (the bar's focus scope and parking
+      // node keep focus off the app bar), so the bar
+      // carries its own, gated on the same track signal.
+      subtitlesOn: _subtitlesOn,
+      onToggleSubtitles: canToggleSubtitles(_realSubtitleTracks.length)
+          ? _toggleSubtitles
+          : null,
     );
   }
 
