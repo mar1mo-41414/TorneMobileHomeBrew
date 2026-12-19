@@ -122,6 +122,7 @@ class PlayerMiniGuideStrip extends StatelessWidget {
     required this.currentServiceKey,
     required this.onEventTap,
     required this.onClose,
+    this.autofocusClose = false,
   });
 
   final List<MiniGuideEntry>? entries;
@@ -129,6 +130,13 @@ class PlayerMiniGuideStrip extends StatelessWidget {
   final String? currentServiceKey;
   final void Function(MiniGuideEntry entry, EpgEvent event) onEventTap;
   final VoidCallback onClose;
+
+  /// TV (plan 222): the strip takes focus as it opens —
+  /// on its close button, the one control that is always
+  /// there — so the remote starts inside the strip and
+  /// the programme rows are one step down. The player
+  /// suspends its controls bar meanwhile.
+  final bool autofocusClose;
 
   @override
   Widget build(BuildContext context) {
@@ -145,6 +153,7 @@ class PlayerMiniGuideStrip extends StatelessWidget {
               Text('ミニ番組表', style: theme.textTheme.titleMedium),
               const Spacer(),
               IconButton(
+                autofocus: autofocusClose,
                 icon: const Icon(Icons.close),
                 tooltip: '閉じる',
                 onPressed: onClose,

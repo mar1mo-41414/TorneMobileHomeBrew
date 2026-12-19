@@ -142,6 +142,7 @@ class _StatusListState extends ConsumerState<_StatusList> {
     return RefreshIndicator(
       onRefresh: () async => invalidateDeviceData(ref, reg),
       child: ListView(
+        scrollCacheExtent: tvScrollCacheExtent(context),
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         children: [

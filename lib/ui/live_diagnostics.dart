@@ -23,6 +23,7 @@ import '../app/providers.dart';
 import '../core/core.dart';
 import 'antenna_monitor_screen.dart';
 import 'antenna_session.dart';
+import 'tv_focus.dart';
 
 /// The causes the diagnosis can land on.
 enum LiveDiagnosisCause {
@@ -215,18 +216,23 @@ Future<void> showLiveStartDiagnosis(
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 16),
-            Expanded(
-              child: ValueListenableBuilder<String>(
-                valueListenable: stage,
-                builder: (context, text, _) => Text(text),
+      builder: (_) => PopScope(
+        // Back must not dismiss the progress dialog: the
+        // flow pops it itself when the diagnosis settles.
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 16),
+              Expanded(
+                child: ValueListenableBuilder<String>(
+                  valueListenable: stage,
+                  builder: (context, text, _) => Text(text),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
@@ -262,6 +268,9 @@ Future<void> showLiveStartDiagnosis(
       actions: [
         if (diagnosis.suggestsAntennaScreen)
           TextButton(
+            // TV: focus starts on the primary action, or
+            // on 閉じる when there is none (plan 134).
+            autofocus: isTvVariant(dialogContext),
             onPressed: () {
               Navigator.of(dialogContext).pop();
               unawaited(
@@ -275,6 +284,8 @@ Future<void> showLiveStartDiagnosis(
             child: const Text('アンテナ受信レベルを開く'),
           ),
         TextButton(
+          autofocus:
+              isTvVariant(dialogContext) && !diagnosis.suggestsAntennaScreen,
           onPressed: () => Navigator.of(dialogContext).pop(),
           child: const Text('閉じる'),
         ),

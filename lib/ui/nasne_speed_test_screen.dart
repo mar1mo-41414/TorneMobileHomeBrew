@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
+import 'tv_focus.dart';
 
 class NasneSpeedTestScreen extends ConsumerStatefulWidget {
   const NasneSpeedTestScreen({super.key, required this.reg});
@@ -208,12 +209,18 @@ class _NasneSpeedTestScreenState extends ConsumerState<NasneSpeedTestScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('nasne 通信速度テスト')),
       body: ListView(
+        scrollCacheExtent: tvScrollCacheExtent(context),
         padding: const EdgeInsets.all(16),
         children: [
-          const Text(
-            'nasne との応答速度と転送速度を手動で測定します。'
-            '転送には番組表データを使い、チューナーや再生枠は使いません。'
-            '録画中・録画開始直前・視聴中の端末がある場合は実行しません。',
+          // TV: the intro and the closing note hold focus
+          // (TvFocusAnchor) so the result below the button
+          // stays reachable by remote (plan 222).
+          const TvFocusAnchor(
+            child: Text(
+              'nasne との応答速度と転送速度を手動で測定します。'
+              '転送には番組表データを使い、チューナーや再生枠は使いません。'
+              '録画中・録画開始直前・視聴中の端末がある場合は実行しません。',
+            ),
           ),
           const SizedBox(height: 16),
           if (_running) ...[
@@ -256,9 +263,11 @@ class _NasneSpeedTestScreenState extends ConsumerState<NasneSpeedTestScreen> {
               ' / ${result.downloadSeconds.toStringAsFixed(1)} 秒',
             ),
             const SizedBox(height: 8),
-            const Text(
-              '番組表データの転送による目安です。実際の再生ストリームとは'
-              '経路が異なるため、視聴の快適さを保証するものではありません。',
+            const TvFocusAnchor(
+              child: Text(
+                '番組表データの転送による目安です。実際の再生ストリームとは'
+                '経路が異なるため、視聴の快適さを保証するものではありません。',
+              ),
             ),
           ],
         ],

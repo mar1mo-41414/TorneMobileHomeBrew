@@ -33,6 +33,25 @@
 ///    at hand learns the variant. Destructive confirmations
 ///    autofocus their cancel action instead, so one stray OK
 ///    cannot carry the action out.
+///
+///  * A stock [Slider] spends every arrow key on its value,
+///    up and down included, so D-pad traversal that lands on
+///    one can never leave it — everything below the slider
+///    is unreachable (plan 222, measured: only Tab escapes,
+///    and a remote has no Tab). [AppSlider] keeps the stock
+///    slider on the standard variant and, on TV, takes the
+///    value from left / right only, leaving up / down to
+///    traversal.
+///
+///  * D-pad traversal can only move to children a sliver has
+///    laid out, so a long display-only stretch between two
+///    focusable items stops traversal dead when the next
+///    item sits beyond the scroll cache (measured on the
+///    title detail, a ~750 px gap). Detail-shaped lists
+///    therefore widen their cache on TV through
+///    [tvScrollCacheExtent]; they are pages of text, so
+///    laying the whole page out up front costs nothing
+///    worth counting.
 library;
 
 import 'package:flutter/services.dart';
@@ -385,7 +404,16 @@ class _TvFocusAnchorState extends ConsumerState<TvFocusAnchor> {
 
   @override
   Widget build(BuildContext context) {
-    if (!ref.watch(appVariantProvider).isTv) return widget.child;
+    // Outside a ProviderScope there is no variant to read;
+    // that is the standard variant, as isTvVariant has it
+    // (a display-only screen may build without a scope).
+    bool isTv;
+    try {
+      isTv = ref.watch(appVariantProvider).isTv;
+    } on StateError {
+      isTv = false;
+    }
+    if (!isTv) return widget.child;
     final theme = Theme.of(context);
     return Focus(
       onFocusChange: (value) => setState(() => _focused = value),
@@ -398,6 +426,139 @@ class _TvFocusAnchorState extends ConsumerState<TvFocusAnchor> {
           borderRadius: BorderRadius.circular(8),
         ),
         child: widget.child,
+      ),
+    );
+  }
+}
+
+/// The scroll cache extent a detail-shaped list uses on the
+/// TV variant (see the library comment), or null — the
+/// platform default — on the standard variant.
+ScrollCacheExtent? tvScrollCacheExtent(BuildContext context) =>
+    isTvVariant(context) ? const ScrollCacheExtent.pixels(3000) : null;
+
+/// A slider that behaves like a plain [Slider] on the
+/// standard variant and like a left / right value control
+/// on TV, where up / down must stay with D-pad traversal
+/// (see the library comment). Only the parameter subset
+/// the app actually uses is mirrored.
+///
+/// TV semantics: while the slider holds focus, left and
+/// right step the value by one division (a hold repeats),
+/// reporting through [onChanged] per step and [onChangeEnd]
+/// when the key is released — the same pair a drag reports.
+/// The stock slider still draws the track and thumb, but
+/// holds no focus of its own and takes no pointer input;
+/// the wrapper's focus ring shows where the remote is.
+class AppSlider extends ConsumerStatefulWidget {
+  const AppSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    this.divisions,
+    this.label,
+    required this.onChanged,
+    this.onChangeEnd,
+  });
+
+  final double value;
+  final double min;
+  final double max;
+  final int? divisions;
+  final String? label;
+  final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+
+  @override
+  ConsumerState<AppSlider> createState() => _AppSliderState();
+}
+
+class _AppSliderState extends ConsumerState<AppSlider> {
+  bool _focused = false;
+
+  /// The value the key steps are accumulating while a key
+  /// is held: the parent may not have rebuilt with the
+  /// reported value yet (the Jikkyo settings keep it in a
+  /// draft), so stepping from [AppSlider.value] alone
+  /// would report the same step again on every repeat.
+  double? _keyValue;
+
+  double get _step {
+    final divisions = widget.divisions;
+    if (divisions != null && divisions > 0) {
+      return (widget.max - widget.min) / divisions;
+    }
+    return (widget.max - widget.min) / 20;
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      // Up / down belong to traversal; everything else
+      // passes as it would past any other control.
+      return KeyEventResult.ignored;
+    }
+    if (widget.onChanged == null) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) {
+      final value = _keyValue;
+      _keyValue = null;
+      if (value != null) widget.onChangeEnd?.call(value);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final delta = key == LogicalKeyboardKey.arrowRight ? _step : -_step;
+      final next = ((_keyValue ?? widget.value) + delta).clamp(
+        widget.min,
+        widget.max,
+      );
+      _keyValue = next;
+      widget.onChanged!(next);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!ref.watch(appVariantProvider).isTv) {
+      return Slider(
+        value: widget.value,
+        min: widget.min,
+        max: widget.max,
+        divisions: widget.divisions,
+        label: widget.label,
+        onChanged: widget.onChanged,
+        onChangeEnd: widget.onChangeEnd,
+      );
+    }
+    final theme = Theme.of(context);
+    return Focus(
+      canRequestFocus: widget.onChanged != null,
+      skipTraversal: widget.onChanged == null,
+      onFocusChange: (value) => setState(() => _focused = value),
+      onKeyEvent: _onKeyEvent,
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(
+            color: _focused ? theme.colorScheme.primary : Colors.transparent,
+            width: 2,
+          ),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: ExcludeFocus(
+          child: IgnorePointer(
+            child: Slider(
+              value: (_keyValue ?? widget.value).clamp(widget.min, widget.max),
+              min: widget.min,
+              max: widget.max,
+              divisions: widget.divisions,
+              label: widget.label,
+              onChanged: widget.onChanged,
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -33,6 +33,7 @@ import '../app/providers.dart';
 import '../core/core.dart';
 import 'antenna_session.dart';
 import 'error_messages.dart';
+import 'tv_focus.dart';
 
 /// How long one measurement may run before it stops
 /// itself: the session holds the tuner, and an open-ended
@@ -466,17 +467,22 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
     ];
 
     final detail = <Widget>[
-      SizedBox(
-        height: 140,
-        child: CustomPaint(
-          painter: _AntennaGraphPainter(
-            levels: [for (final sample in _history) sample.antennaLevel],
-            maxScale: maxScale,
-            peakLevel: _proMode ? stats.levelMax : null,
-            lineColor: Theme.of(context).colorScheme.primary,
-            gridColor: Theme.of(context).dividerColor,
+      // TV: the detail pane is display-only until the Pro
+      // buttons, so its head and tail hold focus and the
+      // pane can scroll by remote (plan 222).
+      TvFocusAnchor(
+        child: SizedBox(
+          height: 140,
+          child: CustomPaint(
+            painter: _AntennaGraphPainter(
+              levels: [for (final sample in _history) sample.antennaLevel],
+              maxScale: maxScale,
+              peakLevel: _proMode ? stats.levelMax : null,
+              lineColor: Theme.of(context).colorScheme.primary,
+              gridColor: Theme.of(context).dividerColor,
+            ),
+            child: const SizedBox.expand(),
           ),
-          child: const SizedBox.expand(),
         ),
       ),
       if (_proMode) ...[
@@ -544,7 +550,9 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
           ],
         ),
         const SizedBox(height: 8),
-        const Text('Pro 表示の数値は nasne の報告値とその統計です。推定の電波単位は表示しません。'),
+        const TvFocusAnchor(
+          child: Text('Pro 表示の数値は nasne の報告値とその統計です。推定の電波単位は表示しません。'),
+        ),
       ],
     ];
 
@@ -562,6 +570,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
               children: [
                 Expanded(
                   child: ListView(
+                    scrollCacheExtent: tvScrollCacheExtent(context),
                     padding: const EdgeInsets.all(16),
                     children: controls,
                   ),
@@ -569,6 +578,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
                 const VerticalDivider(width: 1),
                 Expanded(
                   child: ListView(
+                    scrollCacheExtent: tvScrollCacheExtent(context),
                     padding: const EdgeInsets.all(16),
                     children: detail,
                   ),
@@ -577,6 +587,7 @@ class _AntennaMonitorScreenState extends ConsumerState<AntennaMonitorScreen>
             );
           }
           return ListView(
+            scrollCacheExtent: tvScrollCacheExtent(context),
             padding: const EdgeInsets.all(16),
             children: [...controls, const SizedBox(height: 16), ...detail],
           );

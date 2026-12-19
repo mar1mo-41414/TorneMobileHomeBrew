@@ -311,6 +311,7 @@ Future<void> deleteRecordedTitlesBulk({
       ),
       actions: [
         TextButton(
+          autofocus: isTvVariant(dialogContext),
           onPressed: () => Navigator.of(dialogContext).pop(),
           child: const Text('OK'),
         ),
@@ -351,17 +352,23 @@ class _BulkDeleteProgressDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('削除しています'),
-      content: ValueListenableBuilder<int>(
-        valueListenable: progress,
-        builder: (context, done, _) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            LinearProgressIndicator(value: total == 0 ? null : done / total),
-            const SizedBox(height: 12),
-            Text('$done / $total 件'),
-          ],
+    // Back must not dismiss the progress dialog either:
+    // the deletions behind it are already committed, and
+    // the flow pops this dialog itself when it settles.
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('削除しています'),
+        content: ValueListenableBuilder<int>(
+          valueListenable: progress,
+          builder: (context, done, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LinearProgressIndicator(value: total == 0 ? null : done / total),
+              const SizedBox(height: 12),
+              Text('$done / $total 件'),
+            ],
+          ),
         ),
       ),
     );
@@ -577,6 +584,10 @@ class _TitleListState extends ConsumerState<_TitleList> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              // TV: focus starts inside the sheet (plan
+              // 134 / 222). Deletion itself still asks
+              // first, with focus on cancel there.
+              autofocus: isTvVariant(sheetContext),
               leading: const Icon(Icons.delete_outline),
               title: const Text('削除'),
               onTap: () => Navigator.of(sheetContext).pop('delete'),

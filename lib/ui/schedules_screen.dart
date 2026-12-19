@@ -295,6 +295,7 @@ class ScheduleDetailView extends ConsumerWidget {
       _ => ref.watch(channelsProvider(reg)).value,
     };
     return ListView(
+      scrollCacheExtent: tvScrollCacheExtent(context),
       padding: const EdgeInsets.all(16),
       children: [
         // TV: the head rows are display-only; the heading block

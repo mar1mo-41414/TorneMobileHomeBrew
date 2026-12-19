@@ -55,6 +55,9 @@ class DebugLogShareChoiceDialog extends StatelessWidget {
           SizedBox(
             height: 64,
             child: FilledButton(
+              // TV: focus starts on the first choice, as
+              // dialogs do on TV (plan 134 / 222).
+              autofocus: isTvVariant(context),
               onPressed: () => Navigator.of(context).pop(true),
               child: const Text('最新のログだけ共有', style: TextStyle(fontSize: 16)),
             ),
@@ -109,6 +112,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('設定')),
       body: ListView(
+        scrollCacheExtent: tvScrollCacheExtent(context),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
           // TV: the first and last items of the list hold focus

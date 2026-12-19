@@ -389,6 +389,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     final start = ch.programStart;
     final end = ch.programEnd;
     return ListView(
+      scrollCacheExtent: tvScrollCacheExtent(context),
       padding: const EdgeInsets.all(16),
       children: [
         // TV: the heading and the closing note are display-only;

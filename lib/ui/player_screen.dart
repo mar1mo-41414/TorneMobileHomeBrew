@@ -1788,6 +1788,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _onZapKeyEvent(services.KeyEvent event) {
     if (event is! services.KeyDownEvent) return false;
     if (_zapping || _opening) return false;
+    // TV (plan 222): while the mini guide strip is open
+    // the up / down keys walk the strip, and on the start
+    // error they walk the error view (its 詳細 expander
+    // and channel buttons); claiming them for zapping
+    // left both surfaces inoperable by remote. The
+    // standard variant keeps the keys as they were.
+    if (_tvVariant && (_miniGuideOpen || _error != null)) return false;
     if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
     if (event.logicalKey == services.LogicalKeyboardKey.arrowUp) {
       _zapBy(-1);
@@ -2628,11 +2635,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             child: ListView(
               children: [
                 ListTile(
+                  // TV: focus starts inside the dialog (plan
+                  // 134) — on the current selection when it
+                  // is one of the fixed rows, else here.
+                  autofocus:
+                      _tvVariant &&
+                      !currentMatch.isDisabled &&
+                      currentMatch.jkId == null,
                   leading: const Icon(Icons.auto_fix_high),
                   title: const Text('自動判定に戻す'),
                   onTap: () => Navigator.of(context).pop('__auto__'),
                 ),
                 ListTile(
+                  autofocus: _tvVariant && currentMatch.isDisabled,
                   leading: const Icon(Icons.block),
                   title: const Text('このチャンネルは実況しない (無効)'),
                   selected: currentMatch.isDisabled,
@@ -2641,6 +2656,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 const Divider(),
                 for (final ch in kJikkyoChannels)
                   ListTile(
+                    autofocus: _tvVariant && currentMatch.jkId == ch.id,
                     title: Text(ch.displayLabel),
                     selected: currentMatch.jkId == ch.id,
                     trailing: currentMatch.jkId == ch.id
@@ -3471,6 +3487,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       onToggleSubtitles: canToggleSubtitles(_realSubtitleTracks.length)
           ? _toggleSubtitles
           : null,
+      // The rest of the app-bar actions ride inside the
+      // bar on TV under their app-bar conditions (plan
+      // 222; see player_tv_controls.dart). The mini guide
+      // strip suspends the bar while it owns the remote.
+      onZapPrevious: _canZap ? () => _zapBy(-1) : null,
+      onZapNext: _canZap ? () => _zapBy(1) : null,
+      playbackRate:
+          canChangePlaybackSpeed(live: widget.live, chase: widget.chase)
+          ? _playbackRate
+          : null,
+      onSelectPlaybackRate: _selectPlaybackRate,
+      audioTrackCount: _realAudioTracks.length,
+      selectedAudioIndex: _selectedAudioIndex,
+      onSelectAudioTrack: _selectAudioTrack,
+      jikkyoOn: _jikkyoOn,
+      onToggleJikkyo: _jikkyoAvailable ? _toggleJikkyo : null,
+      onOpenJikkyoSettings: _jikkyoAvailable && _jikkyoOn
+          ? _openJikkyoQuickDialog
+          : null,
+      onToggleMiniGuide: _canMiniGuide
+          ? () => unawaited(_toggleMiniGuide())
+          : null,
+      catchUpLabel:
+          widget.live &&
+              _liveLagSeconds != null &&
+              (_liveLagSeconds! >= liveCatchUpEngageSeconds ||
+                  _liveCatchUpRate > 1.0)
+          ? (_liveCatchUpRate > 1.0
+                ? '${liveLagLabel(_liveLagSeconds!)} '
+                      '${playbackSpeedLabel(_liveCatchUpRate)}'
+                : liveLagLabel(_liveLagSeconds!))
+          : null,
+      catchUpOn: _autoCatchUp,
+      onToggleCatchUp: _toggleAutoCatchUp,
+      suspended: _miniGuideOpen,
     );
   }
 
@@ -3904,6 +3955,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 8),
+                      // TV: the error view carries its own
+                      // actions with the initial focus (plan
+                      // 222) — channel movement where it is
+                      // offered, else the way back — so the
+                      // remote starts inside the view and
+                      // 詳細 is one step down.
+                      if (_tvVariant) ...[
+                        const SizedBox(height: 16),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            if (_canZap) ...[
+                              OutlinedButton.icon(
+                                autofocus: true,
+                                onPressed: () => _zapBy(-1),
+                                icon: const Icon(Icons.skip_previous),
+                                label: const Text('前のチャンネル'),
+                              ),
+                              const SizedBox(width: 12),
+                              OutlinedButton.icon(
+                                onPressed: () => _zapBy(1),
+                                icon: const Icon(Icons.skip_next),
+                                label: const Text('次のチャンネル'),
+                              ),
+                            ] else
+                              FilledButton(
+                                autofocus: true,
+                                onPressed: () =>
+                                    Navigator.of(context).maybePop(),
+                                child: const Text('戻る'),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       // The raw player error (an mpv message, or
                       // this screen's own timeout wording) is
                       // diagnostic text, not something a viewer
@@ -4040,14 +4126,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     right: 0,
                     bottom: 0,
                     height: MediaQuery.sizeOf(context).height * 0.45,
-                    child: PlayerMiniGuideStrip(
-                      entries: _miniGuideEntries,
-                      loading: _miniGuideLoading,
-                      currentServiceKey: _canZap
-                          ? widget.zapTargets![_zapIndex].serviceKey
-                          : null,
-                      onEventTap: _openMiniGuideEvent,
-                      onClose: () => unawaited(_toggleMiniGuide()),
+                    child: PopScope(
+                      // TV: back closes the strip first, the
+                      // way it hides the controls bar, instead
+                      // of leaving the player (plan 222). The
+                      // standard variant keeps its back.
+                      canPop: !_tvVariant,
+                      onPopInvokedWithResult: (didPop, result) {
+                        if (!didPop) unawaited(_toggleMiniGuide());
+                      },
+                      child: PlayerMiniGuideStrip(
+                        entries: _miniGuideEntries,
+                        loading: _miniGuideLoading,
+                        currentServiceKey: _canZap
+                            ? widget.zapTargets![_zapIndex].serviceKey
+                            : null,
+                        onEventTap: _openMiniGuideEvent,
+                        onClose: () => unawaited(_toggleMiniGuide()),
+                        autofocusClose: _tvVariant,
+                      ),
                     ),
                   ),
                 if (_countdownSeconds != null && _nextEpisode != null)
@@ -4093,6 +4190,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     child: const Text('閉じる'),
                   ),
                   FilledButton(
+                    // TV: the card takes focus as it appears,
+                    // so the remote can answer it before the
+                    // countdown ends (plan 222). 閉じる is
+                    // one step left.
+                    autofocus: _tvVariant,
                     onPressed: () => unawaited(_switchToNextEpisode()),
                     child: const Text('今すぐ再生'),
                   ),
@@ -4248,7 +4350,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               ),
             ),
             const SizedBox(width: 12),
-            FilledButton(onPressed: _resume, child: const Text('再開')),
+            FilledButton(
+              // TV: the banner takes focus as it appears
+              // (plan 222); 閉じる is one step right.
+              autofocus: _tvVariant,
+              onPressed: _resume,
+              child: const Text('再開'),
+            ),
             IconButton(
               tooltip: '閉じる',
               icon: const Icon(Icons.close, color: Colors.white),

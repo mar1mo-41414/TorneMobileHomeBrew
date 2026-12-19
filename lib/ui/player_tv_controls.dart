@@ -43,7 +43,14 @@
 ///    remote off the app bar — so on TV the app-bar button
 ///    can never be reached, and the toggle has to live
 ///    inside the bar (the Google TV Streamer field report
-///    behind this).
+///    behind this). Plan 222 carried the same reasoning
+///    through every remaining app-bar action — playback
+///    speed, audio track, the Jikkyo toggle and its
+///    adjustment, the mini guide, the live catch-up
+///    toggle and channel movement — each joining the bar
+///    under the same condition that shows it in the app
+///    bar, and staying out entirely when the condition
+///    does not hold.
 ///
 /// The standard variant never builds this widget: it keeps
 /// the stock adaptive controls exactly as before.
@@ -56,6 +63,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'player_seek_policy.dart';
+import 'player_speed_policy.dart';
+import 'player_track_policy.dart';
 import 'player_tv_controls_policy.dart';
 
 /// The video controls the TV variant shows over the video:
@@ -87,6 +96,21 @@ class TvVideoControls extends StatefulWidget {
     required this.isFullscreen,
     this.subtitlesOn = false,
     this.onToggleSubtitles,
+    this.onZapPrevious,
+    this.onZapNext,
+    this.playbackRate,
+    this.onSelectPlaybackRate,
+    this.audioTrackCount = 0,
+    this.selectedAudioIndex = 0,
+    this.onSelectAudioTrack,
+    this.jikkyoOn = false,
+    this.onToggleJikkyo,
+    this.onOpenJikkyoSettings,
+    this.onToggleMiniGuide,
+    this.catchUpLabel,
+    this.catchUpOn = false,
+    this.onToggleCatchUp,
+    this.suspended = false,
   });
 
   /// The player's playing / position / duration streams,
@@ -149,6 +173,57 @@ class TvVideoControls extends StatefulWidget {
   /// standard variant.
   final VoidCallback? onToggleSubtitles;
 
+  /// Channel movement for live viewing, or null when the
+  /// viewing offers none. The standard variant puts the
+  /// previous / next channel in the app-bar title's sides
+  /// and on the up / down keys; the keys keep working
+  /// while the bar is hidden, and the buttons give the
+  /// same move a place inside the bar (plan 222).
+  final VoidCallback? onZapPrevious;
+  final VoidCallback? onZapNext;
+
+  /// The playback speed in effect and its selector, or
+  /// null while the speed control is not offered (live
+  /// and chase viewing — the app bar's own condition).
+  final double? playbackRate;
+  final void Function(double rate)? onSelectPlaybackRate;
+
+  /// The audio tracks on offer: the switcher joins the
+  /// bar only while [canSwitchAudio] holds for the count,
+  /// as in the app bar.
+  final int audioTrackCount;
+  final int selectedAudioIndex;
+  final void Function(int index)? onSelectAudioTrack;
+
+  /// The Jikkyo overlay's toggle and adjustment, or null
+  /// while the viewing cannot offer the overlay. The
+  /// adjustment rides on a running overlay, so its
+  /// callback is null while the overlay is off — the app
+  /// bar's arrangement.
+  final bool jikkyoOn;
+  final VoidCallback? onToggleJikkyo;
+  final VoidCallback? onOpenJikkyoSettings;
+
+  /// The mini guide strip's toggle, or null while the
+  /// viewing offers no mini guide.
+  final VoidCallback? onToggleMiniGuide;
+
+  /// The live catch-up toggle's label (the lag, and the
+  /// catch-up rate while one runs), or null while the
+  /// toggle is not offered — the app bar shows it only
+  /// once the viewer is behind the live edge.
+  final String? catchUpLabel;
+  final bool catchUpOn;
+  final VoidCallback? onToggleCatchUp;
+
+  /// Another surface over the picture (the mini guide
+  /// strip) owns the remote for now: the bar stays down,
+  /// its key handler passes every key, and the parking
+  /// node does not hold focus, so traversal belongs to
+  /// that surface. Clearing it brings the bar back up
+  /// with focus on play/pause, where the remote left it.
+  final bool suspended;
+
   @override
   State<TvVideoControls> createState() => _TvVideoControlsState();
 }
@@ -199,6 +274,20 @@ class _TvVideoControlsState extends State<TvVideoControls> {
   }
 
   @override
+  void didUpdateWidget(TvVideoControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.suspended && !oldWidget.suspended) {
+      // The surface taking the remote (the mini guide
+      // strip) asks for focus itself; the bar only has
+      // to get out of the way and stop claiming keys.
+      _hideTimer?.cancel();
+      if (_visible) setState(() => _visible = false);
+    } else if (!widget.suspended && oldWidget.suspended) {
+      _show();
+    }
+  }
+
+  @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     _hideTimer?.cancel();
@@ -215,6 +304,7 @@ class _TvVideoControlsState extends State<TvVideoControls> {
   /// only carries it out and reports whether the key was
   /// claimed (see tvRemoteKeyActionClaims).
   bool _onKeyEvent(KeyEvent event) {
+    if (widget.suspended) return false;
     if (event is! KeyDownEvent) return false;
     if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
     final action = tvRemoteKeyAction(
@@ -285,14 +375,24 @@ class _TvVideoControlsState extends State<TvVideoControls> {
   void _restartHideTimer() {
     _hideTimer?.cancel();
     _hideTimer = Timer(tvControlsHideDelay, () {
-      if (mounted) _hide();
+      if (!mounted) return;
+      // A menu or dialog the bar opened sits over this
+      // route: hiding now would unmount the bar under it
+      // and drop the focus the menu returns to. Wait
+      // another round instead; the timer settles the bar
+      // once the route on top is gone (plan 222).
+      if (!(ModalRoute.of(context)?.isCurrent ?? false)) {
+        _restartHideTimer();
+        return;
+      }
+      _hide();
     });
   }
 
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !_visible,
+      canPop: widget.suspended || !_visible,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _hide();
       },
@@ -306,6 +406,7 @@ class _TvVideoControlsState extends State<TvVideoControls> {
           Focus(
             focusNode: _parkingFocusNode,
             autofocus: true,
+            canRequestFocus: !widget.suspended,
             child: const SizedBox.expand(),
           ),
           if (_visible)
@@ -372,11 +473,13 @@ class _TvVideoControlsState extends State<TvVideoControls> {
 
   /// The button row: chapter and ±10 s skips flanking
   /// play/pause for recordings (the stock Material row's
-  /// arrangement), play/pause alone for live, and the
-  /// subtitle toggle (when the stream has captions) and
-  /// the fullscreen button at the right end in both.
-  /// Skips follow the seekable signal, disabled and
-  /// dimmed while the stream is not seekable.
+  /// arrangement), channel movement flanking it for live,
+  /// and at the right end the app-bar actions that apply
+  /// to this viewing (plan 222: catch-up, speed, audio,
+  /// subtitles, Jikkyo and its adjustment, the mini
+  /// guide) ahead of the fullscreen button. Skips follow
+  /// the seekable signal, disabled and dimmed while the
+  /// stream is not seekable.
   Widget _buildButtonRow(bool seekable) {
     return Row(
       children: [
@@ -396,6 +499,14 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             onPressed: seekable ? () => widget.onSkip(-skipSeekStep) : null,
             icon: const Icon(Icons.replay_10),
           ),
+        if (widget.live && widget.onZapPrevious != null)
+          IconButton(
+            tooltip: '前のチャンネル',
+            iconSize: 36,
+            color: Colors.white,
+            onPressed: widget.onZapPrevious,
+            icon: const Icon(Icons.skip_previous),
+          ),
         IconButton(
           focusNode: _playFocusNode,
           tooltip: _playing ? '一時停止' : '再生',
@@ -404,6 +515,14 @@ class _TvVideoControlsState extends State<TvVideoControls> {
           onPressed: widget.onTogglePlayPause,
           icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
         ),
+        if (widget.live && widget.onZapNext != null)
+          IconButton(
+            tooltip: '次のチャンネル',
+            iconSize: 36,
+            color: Colors.white,
+            onPressed: widget.onZapNext,
+            icon: const Icon(Icons.skip_next),
+          ),
         if (!widget.live)
           IconButton(
             tooltip: '10秒スキップ',
@@ -421,6 +540,59 @@ class _TvVideoControlsState extends State<TvVideoControls> {
             icon: const Icon(Icons.fast_forward),
           ),
         const Spacer(),
+        if (widget.catchUpLabel != null && widget.onToggleCatchUp != null)
+          TextButton.icon(
+            onPressed: widget.onToggleCatchUp,
+            style: TextButton.styleFrom(foregroundColor: Colors.white),
+            icon: Icon(widget.catchUpOn ? Icons.fast_forward : Icons.schedule),
+            label: Text(widget.catchUpLabel!),
+          ),
+        if (widget.playbackRate != null && widget.onSelectPlaybackRate != null)
+          PopupMenuButton<double>(
+            tooltip: '再生速度',
+            initialValue: widget.playbackRate,
+            onSelected: widget.onSelectPlaybackRate,
+            itemBuilder: (context) => [
+              for (final rate in playbackSpeeds)
+                CheckedPopupMenuItem<double>(
+                  value: rate,
+                  checked: rate == widget.playbackRate,
+                  child: Text(playbackSpeedLabel(rate)),
+                ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.speed, color: Colors.white, size: 32),
+                  if (widget.playbackRate != 1.0) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      playbackSpeedLabel(widget.playbackRate!),
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        if (canSwitchAudio(widget.audioTrackCount) &&
+            widget.onSelectAudioTrack != null)
+          PopupMenuButton<int>(
+            tooltip: '音声',
+            icon: const Icon(Icons.audiotrack, color: Colors.white, size: 32),
+            initialValue: widget.selectedAudioIndex,
+            onSelected: widget.onSelectAudioTrack,
+            itemBuilder: (context) => [
+              for (var i = 0; i < widget.audioTrackCount; i++)
+                CheckedPopupMenuItem<int>(
+                  value: i,
+                  checked: i == widget.selectedAudioIndex,
+                  child: Text(audioTrackLabel(i)),
+                ),
+            ],
+          ),
         if (widget.onToggleSubtitles != null)
           IconButton(
             tooltip: '字幕',
@@ -432,6 +604,30 @@ class _TvVideoControlsState extends State<TvVideoControls> {
                   ? Icons.closed_caption
                   : Icons.closed_caption_off,
             ),
+          ),
+        if (widget.onToggleJikkyo != null)
+          IconButton(
+            tooltip: 'ニコニコ実況',
+            iconSize: 32,
+            color: Colors.white,
+            onPressed: widget.onToggleJikkyo,
+            icon: Icon(widget.jikkyoOn ? Icons.forum : Icons.forum_outlined),
+          ),
+        if (widget.onOpenJikkyoSettings != null)
+          IconButton(
+            tooltip: '実況調整',
+            iconSize: 32,
+            color: Colors.white,
+            onPressed: widget.onOpenJikkyoSettings,
+            icon: const Icon(Icons.tune),
+          ),
+        if (widget.onToggleMiniGuide != null)
+          IconButton(
+            tooltip: 'ミニ番組表',
+            iconSize: 32,
+            color: Colors.white,
+            onPressed: widget.onToggleMiniGuide,
+            icon: const Icon(Icons.view_list),
           ),
         IconButton(
           tooltip: widget.isFullscreen() ? '全画面を終了' : '全画面',

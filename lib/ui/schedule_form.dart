@@ -283,6 +283,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
         hddDetails != null &&
         externalDestinationAvailable([for (final d in hddDetails) d.entry]);
     return ListView(
+      scrollCacheExtent: tvScrollCacheExtent(context),
       padding: const EdgeInsets.all(16),
       children: [
         if (widget.prefill != null) ...[
@@ -504,7 +505,15 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   }
 
   Future<void> _pickTime() async {
-    final picked = await showTimePicker(context: context, initialTime: _time);
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _time,
+      // TV: the dial cannot be driven by a remote; the
+      // input form can (plan 222).
+      initialEntryMode: isTvVariant(context)
+          ? TimePickerEntryMode.input
+          : TimePickerEntryMode.dial,
+    );
     if (picked != null) setState(() => _time = picked);
   }
 
@@ -832,6 +841,7 @@ class _ScheduleFormPageState extends ConsumerState<ScheduleFormPage> {
   Widget _buildEditForm(BuildContext context) {
     final original = widget.original!;
     return ListView(
+      scrollCacheExtent: tvScrollCacheExtent(context),
       padding: const EdgeInsets.all(16),
       children: [
         // TV: the head rows are display-only; the first row

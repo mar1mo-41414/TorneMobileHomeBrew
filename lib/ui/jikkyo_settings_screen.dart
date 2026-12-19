@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/providers.dart';
 import '../core/core.dart';
 import 'jikkyo_overlay.dart';
+import 'tv_focus.dart';
 
 const List<JikkyoComment> _jikkyoPreviewComments = [
   JikkyoComment(timestampMs: 1000, text: 'きたあああああ！'),
@@ -88,7 +89,7 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
       children: [
         SizedBox(width: 132, child: Text(label)),
         Expanded(
-          child: Slider(
+          child: AppSlider(
             value: value.clamp(min, max).toDouble(),
             min: min.toDouble(),
             max: max.toDouble(),
@@ -269,6 +270,7 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
           const Divider(height: 1),
           Expanded(
             child: ListView(
+              scrollCacheExtent: tvScrollCacheExtent(context),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
                 SwitchListTile(
@@ -518,7 +520,7 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
+                      child: AppTextField(
                         controller: _ngWordController,
                         decoration: const InputDecoration(
                           labelText: 'NG ワードを追加',
@@ -584,10 +586,14 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                 ),
                 const SizedBox(height: 6),
                 if (overrides.isEmpty)
-                  Text(
-                    '現在はすべて自動判定です。地方局などで実況先がずれる場合は、'
-                    '再生中の「実況調整」からチャンネルごとに変更できます。',
-                    style: theme.textTheme.bodySmall,
+                  // TV: the closing note holds focus so the
+                  // list can scroll to its end (plan 123).
+                  TvFocusAnchor(
+                    child: Text(
+                      '現在はすべて自動判定です。地方局などで実況先がずれる場合は、'
+                      '再生中の「実況調整」からチャンネルごとに変更できます。',
+                      style: theme.textTheme.bodySmall,
+                    ),
                   )
                 else
                   for (final entry in overrides)

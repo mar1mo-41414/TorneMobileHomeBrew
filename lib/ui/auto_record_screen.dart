@@ -28,6 +28,7 @@ import 'epg_genre.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'schedule_channel_selection.dart';
+import 'tv_focus.dart';
 import 'widgets.dart';
 
 class AutoRecordScreen extends ConsumerStatefulWidget {
@@ -155,6 +156,7 @@ class _AutoRecordScreenState extends ConsumerState<AutoRecordScreen> {
                   ref.read(tabIndexProvider.notifier).select(AppTabs.settings),
             )
           : ListView(
+              scrollCacheExtent: tvScrollCacheExtent(context),
               padding: const EdgeInsets.only(bottom: 96),
               children: [
                 if (rulesState.corrupt)
@@ -389,6 +391,13 @@ class _AutoRecordRuleEditPageState
     return showTimePicker(
       context: context,
       initialTime: current ?? const TimeOfDay(hour: 0, minute: 0),
+      // TV: the dial cannot be driven by a remote (the
+      // hour / minute fields take focus, but the value
+      // only moves by tapping the dial); the input form
+      // can (plan 222).
+      initialEntryMode: isTvVariant(context)
+          ? TimePickerEntryMode.input
+          : TimePickerEntryMode.dial,
     );
   }
 
@@ -446,20 +455,21 @@ class _AutoRecordRuleEditPageState
         actions: [TextButton(onPressed: _save, child: const Text('保存'))],
       ),
       body: ListView(
+        scrollCacheExtent: tvScrollCacheExtent(context),
         padding: const EdgeInsets.all(16),
         children: [
-          TextField(
+          AppTextField(
             controller: _name,
             decoration: const InputDecoration(labelText: '名前 (任意)'),
           ),
-          TextField(
+          AppTextField(
             controller: _keyword,
             decoration: const InputDecoration(
               labelText: 'キーワード (空欄は全番組)',
               helperText: 'タイトル・番組内容・出演者・チャンネル名から探します',
             ),
           ),
-          TextField(
+          AppTextField(
             controller: _exclude,
             decoration: const InputDecoration(labelText: '除外キーワード (1行に1つ)'),
             maxLines: 3,

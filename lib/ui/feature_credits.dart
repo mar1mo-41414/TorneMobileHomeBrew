@@ -8,6 +8,8 @@ library;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'tv_focus.dart';
+
 /// One adopted feature and its provenance.
 class FeatureCredit {
   const FeatureCredit({
@@ -271,12 +273,18 @@ class FeatureCreditsScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('取り込み元の機能')),
       body: ListView(
+        scrollCacheExtent: tvScrollCacheExtent(context),
         children: [
+          // TV: every row is display-only, so each row
+          // holds focus (TvFocusAnchor) and the D-pad
+          // can scroll the list at all (plan 222).
           for (final credit in featureCredits)
-            ListTile(
-              title: Text(credit.name),
-              subtitle: Text('${credit.source}\n${credit.note}'),
-              isThreeLine: true,
+            TvFocusAnchor(
+              child: ListTile(
+                title: Text(credit.name),
+                subtitle: Text('${credit.source}\n${credit.note}'),
+                isThreeLine: true,
+              ),
             ),
         ],
       ),
