@@ -14,5 +14,45 @@
         android:required="false"/>
     <application
         android:label="torne mobile HB TV"
-        tools:replace="android:label"/>
+        android:banner="@drawable/tv_banner"
+        tools:replace="android:label">
+        <!-- TV home entries (plan 224): the Android TV home
+             lists only activities carrying MAIN +
+             LEANBACK_LAUNCHER; the main manifest's aliases carry
+             MAIN + LAUNCHER (what Fire TV and phone launchers
+             use), so without this the TV edition installed as a
+             system app and vanished from the home row after a
+             reboot. Redeclaring each alias here merges a second
+             intent-filter into it — the LAUNCHER entry stays for
+             Fire TV, and the enabled alias (the icon switch,
+             plan 173) is the one the TV home shows, banner
+             included, so switching icons switches the TV home
+             artwork too. The standard flavor never sees these
+             declarations: its manifest and launcher behaviour
+             are unchanged. -->
+        <activity-alias
+            android:name="com.markun.tmhb.IconNew"
+            android:banner="@drawable/tv_banner">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.markun.tmhb.IconIllustration"
+            android:banner="@drawable/tv_banner_illustration">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name="com.markun.tmhb.IconLegacy"
+            android:banner="@drawable/tv_banner_legacy">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+    </application>
 </manifest>
