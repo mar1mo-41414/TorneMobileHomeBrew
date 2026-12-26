@@ -252,6 +252,17 @@ const List<FeatureCredit> featureCredits = [
         'クリック式の操作表示、Android の音量ジェスチャーを取り込みました。',
   ),
   FeatureCredit(
+    name: '本家風番組表',
+    source: 'nullpon19 のフォーク (TorneMobileHomeBrew フォーク) mod.17 から取り込み',
+    note:
+        'スマホ・タブレットの番組表を本家 torne 風にしました。'
+        '黒い局タブ、左右の虹色時刻軸、3列の高密度表示、分ボックス、'
+        'タイトル下の説明抜粋、予約済み番組の時間帯色での全面塗り、'
+        'ロゴたいぷゴシックと小杉丸ゴシックの書体を取り込んでいます。'
+        '設定 → 番組表の「番組表スタイル」で従来表示に戻せます。'
+        'PC・TV 版の番組表は従来のままです。',
+  ),
+  FeatureCredit(
     name: '繰り返し録画予約 (本体の繰り返し処理)',
     source: 'tak (torne mobile HB KAI 作者) からの情報提供',
     note:

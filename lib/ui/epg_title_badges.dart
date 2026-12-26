@@ -169,10 +169,17 @@ class BroadcastMarkBadge extends StatelessWidget {
     super.key,
     required this.label,
     this.inverted = false,
+    this.honke = false,
   });
 
   final String label;
   final bool inverted;
+
+  /// The honke guide's form (plan 225): an orange square
+  /// outline with orange text, no fill, no rounded
+  /// corners. On a saturated ground ([inverted], the
+  /// reserved fill) the outline and text turn white.
+  final bool honke;
 
   @override
   Widget build(BuildContext context) {
@@ -180,7 +187,11 @@ class BroadcastMarkBadge extends StatelessWidget {
     final Color fg;
     final Color border;
     final Color bg;
-    if (inverted) {
+    if (honke) {
+      fg = inverted ? Colors.white : const Color(0xFFED8F27);
+      border = fg;
+      bg = Colors.transparent;
+    } else if (inverted) {
       fg = Colors.white;
       border = Colors.white70;
       bg = Colors.white.withValues(alpha: 0.14);
@@ -203,7 +214,7 @@ class BroadcastMarkBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(2.5),
+        borderRadius: BorderRadius.circular(honke ? 0 : 2.5),
         border: Border.all(color: border, width: 0.8),
       ),
       child: Text(

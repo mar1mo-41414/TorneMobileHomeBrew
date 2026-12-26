@@ -25,6 +25,7 @@ import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
+import 'epg_guide_style.dart';
 import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
@@ -303,7 +304,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (value) =>
                 ref.read(showSubchannelsProvider.notifier).set(value),
           ),
-          const EpgReservedStyleSetting(),
+          // The guide style choice is mobile-only
+          // (plan 225): desktop and TV always render the
+          // classic grid, so the setting is not offered
+          // there. While the honke style is in force the
+          // reserved marking is its time-band fill, so
+          // the reserved-style choice is hidden.
+          if (ref.watch(epgMobilePlatformProvider) &&
+              !isTvVariant(context)) ...[
+            const EpgGuideStyleSetting(),
+            if (!ref.watch(epgHonkeEffectiveProvider))
+              const EpgReservedStyleSetting(),
+          ] else
+            const EpgReservedStyleSetting(),
           ListTile(
             title: const Text('見ないジャンル'),
             subtitle: const Text('選んだジャンルの番組は番組表で空白表示になります'),
@@ -1189,6 +1202,68 @@ class StartTabSetting extends ConsumerWidget {
     );
     if (picked != null && picked != current) {
       await ref.read(startTabProvider.notifier).set(picked);
+    }
+  }
+}
+
+/// The programme guide's style choice (plan 225): honke
+/// or classic, offered on mobile only. The picker
+/// mirrors the reserved-style one below.
+class EpgGuideStyleSetting extends ConsumerWidget {
+  const EpgGuideStyleSetting({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final style = ref.watch(epgGuideStyleProvider);
+    return ListTile(
+      title: const Text('番組表スタイル'),
+      subtitle: Text('番組表の見た目です (現在: ${style.shortLabel})'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _pickStyle(context, ref, style),
+    );
+  }
+
+  Future<void> _pickStyle(
+    BuildContext context,
+    WidgetRef ref,
+    EpgGuideStyle current,
+  ) async {
+    final picked = await showDialog<EpgGuideStyle>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('番組表スタイル'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: EpgGuideStyle.values.length,
+              itemBuilder: (context, index) {
+                final style = EpgGuideStyle.values[index];
+                return ListTile(
+                  leading: Icon(
+                    style == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                  ),
+                  title: Text(style.shortLabel),
+                  subtitle: Text(style.description),
+                  onTap: () => Navigator.pop(context, style),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
+            ),
+          ],
+        );
+      },
+    );
+    if (picked != null && picked != current) {
+      await ref.read(epgGuideStyleProvider.notifier).set(picked);
     }
   }
 }

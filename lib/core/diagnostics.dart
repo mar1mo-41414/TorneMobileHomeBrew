@@ -80,6 +80,11 @@ enum DiagCategory {
   /// Seek-bar thumbnail preview: the position map load and
   /// the per-entry frame fetches while dragging (plan 220).
   seekPreview,
+
+  /// Honke-style programme guide (plan 225): style
+  /// setting changes and the effective style the guide
+  /// renders with.
+  epgGuideStyle,
 }
 
 /// A category-filtered diagnostics sink handle.

@@ -41,6 +41,22 @@ flutter:
     - assets/icon/preview_new.png
     - assets/icon/preview_illustration.png
     - assets/icon/preview_legacy.png
+    # Font licences for the honke guide fonts below
+    # (plan 225), bundled with the fonts themselves.
+    - assets/fonts/LogoTypeGothic-LICENSE.txt
+    - assets/fonts/KosugiMaru-LICENSE.txt
+  # The honke programme guide's fonts (plan 225, from
+  # nullpon19's fork mod.17), applied inside the guide
+  # only: LogoTypeGothic (ロゴたいぷゴシック) for titles,
+  # station names and minute digits, KosugiMaru
+  # (小杉丸ゴシック) for description excerpts and dates.
+  fonts:
+    - family: LogoTypeGothic
+      fonts:
+        - asset: assets/fonts/LogoTypeGothic-Regular.otf
+    - family: KosugiMaru
+      fonts:
+        - asset: assets/fonts/KosugiMaru-Regular.ttf
 
 # App icon generation (dart run flutter_launcher_icons).
 # Default icon: assets/icon/app_icon_source.png (Nasuka in 3D, by

@@ -30,6 +30,7 @@ import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
 import 'channel_badge.dart';
 import 'epg_genre.dart';
+import 'epg_guide_style.dart';
 import 'epg_header_layout.dart';
 import 'epg_grid_cache.dart';
 import 'epg_reserved.dart';
@@ -379,6 +380,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   int _selectedBand = terrestrialBroadcastingType;
 
   final _rulerController = ScrollController();
+  final _rightRulerController = ScrollController();
   final _bodyController = ScrollController();
   final _gridController = ScrollController();
   bool _syncing = false;
@@ -411,11 +413,20 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   double _pendingZoomBaseGridOffset = 0;
   double _pendingZoomBaseBodyOffset = 0;
 
+  /// The honke style's effective state and the grid
+  /// viewport width from the latest build (plan 225):
+  /// the zoom anchor, which runs outside build, computes
+  /// its metrics from these.
+  bool _honkeEffective = false;
+  double _gridViewportWidth = 0;
+  bool? _loggedHonkeEffective;
+
   @override
   void initState() {
     super.initState();
     _link(_rulerController, _bodyController);
     _link(_bodyController, _rulerController);
+    _link(_bodyController, _rightRulerController);
     _bodyController.addListener(_trackChromeHiding);
   }
 
@@ -450,6 +461,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   void dispose() {
     _zoomBadgeTimer?.cancel();
     _rulerController.dispose();
+    _rightRulerController.dispose();
     _bodyController.dispose();
     _gridController.dispose();
     super.dispose();
@@ -475,14 +487,23 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
           ? _bodyController.offset
           : 0;
       _zoomAnchorScheduled = true;
-      final channelHeaderHeight = EpgHeaderLayout.forSize(
-        MediaQuery.sizeOf(context),
-      ).channelHeaderHeight;
+      final channelHeaderHeight = _honkeEffective
+          ? epgHonkeChannelHeaderHeight
+          : EpgHeaderLayout.forSize(MediaQuery.sizeOf(context))
+                .channelHeaderHeight;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _zoomAnchorScheduled = false;
         if (!mounted) return;
-        final oldMetrics = computeEpgZoomMetrics(_pendingZoomBaseScale);
-        final newMetrics = computeEpgZoomMetrics(_pendingZoomScale);
+        final oldMetrics = computeEpgZoomMetrics(
+          _pendingZoomBaseScale,
+          honke: _honkeEffective,
+          gridViewportWidth: _gridViewportWidth,
+        );
+        final newMetrics = computeEpgZoomMetrics(
+          _pendingZoomScale,
+          honke: _honkeEffective,
+          gridViewportWidth: _gridViewportWidth,
+        );
         if (_gridController.hasClients) {
           _gridController.jumpTo(
             computeZoomAnchoredOffset(
@@ -545,6 +566,27 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   Widget build(BuildContext context) {
     final reg = ref.watch(selectedRegistrationProvider);
     final layout = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context));
+    // The honke style (plan 225): effective only on
+    // mobile non-TV; the zoom anchor reads these fields
+    // outside build, and the effective style is logged
+    // whenever it changes.
+    final honke = ref.watch(epgHonkeEffectiveProvider);
+    _honkeEffective = honke;
+    _gridViewportWidth =
+        MediaQuery.sizeOf(context).width -
+        (honke ? epgHonkeRulerWidth * 2 : _rulerWidth + 1);
+    if (_loggedHonkeEffective != honke) {
+      _loggedHonkeEffective = honke;
+      final diag = ref.read(diagLogProvider);
+      final style = ref.read(epgGuideStyleProvider);
+      Future.microtask(
+        () => diag(
+          DiagCategory.epgGuideStyle,
+          'epg guide style: effective '
+          '${honke ? 'honke' : 'classic'} (stored ${style.name})',
+        ),
+      );
+    }
     final actions = <Widget>[
       if (reg != null)
         IconButton(
@@ -568,7 +610,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
       // In the compact layout the title bar lives in the
       // body so it can fold away on scroll (plan 212);
       // otherwise it is the usual AppBar.
-      appBar: layout.compact
+      appBar: (layout.compact || honke) && reg != null
           ? null
           : AppBar(title: const Text('番組表'), actions: actions),
       body: reg == null
@@ -586,7 +628,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                 right: false,
                 child: Column(
                   children: [
-                    if (layout.compact)
+                    if (layout.compact && !honke)
                       _CollapsibleChrome(
                         hidden: _chromeHider.hidden,
                         child: SizedBox(
@@ -605,7 +647,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                           ),
                         ),
                       ),
-                    Expanded(child: _buildBandGuide(reg, layout)),
+                    Expanded(child: _buildBandGuide(reg, layout, honke: honke)),
                   ],
                 ),
               ),
@@ -632,7 +674,11 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     }
   }
 
-  Widget _buildBandGuide(RegisteredNasne reg, EpgHeaderLayout layout) {
+  Widget _buildBandGuide(
+    RegisteredNasne reg,
+    EpgHeaderLayout layout, {
+    required bool honke,
+  }) {
     final band = _selectedBand;
     final guideAsync = switch (band) {
       bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
@@ -664,62 +710,103 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
       ref.watch(schedulesProvider(reg)).value ?? const <RecordSchedule>[],
     );
 
+    void selectBand(int next) => setState(() {
+      _selectedBand = next;
+      _scrolledToNow = false;
+    });
+    void openSearch() => Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => EpgSearchScreen(reg: reg)));
+    void refresh() {
+      ref.invalidate(schedulesProvider(reg));
+      _invalidateBandProviders(reg, _selectedBand);
+    }
+
+    // The honke chrome shell for the loading / error
+    // states: band, search and refresh stay reachable
+    // before the guide (and with it the day list) lands.
+    Widget honkeShell(Widget child) => Column(
+      children: [
+        _HonkeChrome(
+          days: const [],
+          selectedDay: null,
+          onSelectDay: null,
+          onNow: null,
+          band: band,
+          showCs: showCs,
+          onSelectBand: selectBand,
+          onSearch: openSearch,
+          onRefresh: refresh,
+        ),
+        Expanded(child: child),
+      ],
+    );
+
     return Column(
       children: [
-        _CollapsibleChrome(
-          hidden: layout.compact && _chromeHider.hidden,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: layout.bandVerticalPadding,
-            ),
-            child: SegmentedButton<int>(
-              style: layout.compact
-                  ? const ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: WidgetStatePropertyAll(
-                        EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      ),
-                    )
-                  : null,
-              segments: [
-                const ButtonSegment<int>(
-                  value: terrestrialBroadcastingType,
-                  label: Text('地デジ'),
-                ),
-                const ButtonSegment<int>(
-                  value: bsBroadcastingType,
-                  label: Text('BS'),
-                ),
-                if (showCs)
+        if (!honke)
+          _CollapsibleChrome(
+            hidden: layout.compact && _chromeHider.hidden,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: layout.bandVerticalPadding,
+              ),
+              child: SegmentedButton<int>(
+                style: layout.compact
+                    ? const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        ),
+                      )
+                    : null,
+                segments: [
                   const ButtonSegment<int>(
-                    value: csBroadcastingType,
-                    label: Text('CS'),
+                    value: terrestrialBroadcastingType,
+                    label: Text('地デジ'),
                   ),
-              ],
-              selected: {_selectedBand},
-              onSelectionChanged: (selection) => setState(() {
-                _selectedBand = selection.first;
-                _scrolledToNow = false;
-              }),
+                  const ButtonSegment<int>(
+                    value: bsBroadcastingType,
+                    label: Text('BS'),
+                  ),
+                  if (showCs)
+                    const ButtonSegment<int>(
+                      value: csBroadcastingType,
+                      label: Text('CS'),
+                    ),
+                ],
+                selected: {_selectedBand},
+                onSelectionChanged: (selection) => selectBand(selection.first),
+              ),
             ),
           ),
-        ),
         Expanded(
           child: guideAsync.when(
-            loading: () => const LoadingView(),
-            error: (e, _) => ErrorView(
-              message: userMessageForError(e),
-              onRetry: () {
-                ref.invalidate(schedulesProvider(reg));
-                _invalidateBandProviders(reg, band);
-              },
-            ),
+            loading: () =>
+                honke ? honkeShell(const LoadingView()) : const LoadingView(),
+            error: (e, _) {
+              final view = ErrorView(
+                message: userMessageForError(e),
+                onRetry: () {
+                  ref.invalidate(schedulesProvider(reg));
+                  _invalidateBandProviders(reg, band);
+                },
+              );
+              return honke ? honkeShell(view) : view;
+            },
             data: (guide) => Stack(
               children: [
                 _GuideView(
                   layout: layout,
+                  honke: honke,
+                  chromeHidden: layout.compact && _chromeHider.hidden,
+                  band: band,
+                  showCs: showCs,
+                  onSelectBand: selectBand,
+                  onSearch: openSearch,
+                  onRefresh: refresh,
                   reg: reg,
                   reservedIndex: reservedIndex,
                   reservedStyle: ref.watch(epgReservedStyleProvider),
@@ -753,6 +840,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                     if (_selectedDay != day) _selectedDay = day;
                   }),
                   rulerController: _rulerController,
+                  rightRulerController: _rightRulerController,
                   bodyController: _bodyController,
                   gridController: _gridController,
                   scrolledToNow: _scrolledToNow,
@@ -804,6 +892,153 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   }
 }
 
+/// The honke guide's top chrome (plan 225, adopted from
+/// nullpon19's fork mod.17): one 36dp row on a pale grey
+/// gradient with a gold bottom edge — the now button,
+/// the date dropdown (`26日(土)`), the band dropdown
+/// (地上 / BS / CS), search and refresh. It replaces the
+/// classic app bar, band segments and day chips; the
+/// day list and the now jump belong to the guide view,
+/// so before the guide lands those two render disabled
+/// and the rest stays reachable.
+class _HonkeChrome extends StatelessWidget {
+  const _HonkeChrome({
+    required this.days,
+    required this.selectedDay,
+    required this.onSelectDay,
+    required this.onNow,
+    required this.band,
+    required this.showCs,
+    required this.onSelectBand,
+    required this.onSearch,
+    required this.onRefresh,
+  });
+
+  final List<DateTime> days;
+  final DateTime? selectedDay;
+  final ValueChanged<DateTime>? onSelectDay;
+  final VoidCallback? onNow;
+  final int band;
+  final bool showCs;
+  final ValueChanged<int> onSelectBand;
+  final VoidCallback onSearch;
+  final VoidCallback onRefresh;
+
+  static String _weekday(DateTime day) =>
+      formatWeekdayJst(day.add(const Duration(hours: 9)));
+
+  static String _bandLabel(int band) => switch (band) {
+    bsBroadcastingType => 'BS',
+    csBroadcastingType => 'CS',
+    _ => '地上',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    const textStyle = TextStyle(
+      fontFamily: epgHonkeBodyFont,
+      fontSize: 14,
+      color: Color(0xFF1A1B1E),
+    );
+    Widget dropdownLabel(String label) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: textStyle),
+        const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF1A1B1E)),
+      ],
+    );
+    return Container(
+      height: epgHonkeChromeHeight,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: epgHonkeChromeGradient,
+        ),
+        border: Border(bottom: BorderSide(color: epgHonkeGold, width: 1.5)),
+      ),
+      child: Row(
+        children: [
+          TextButton(
+            onPressed: onNow,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, epgHonkeChromeHeight),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('現在', style: textStyle),
+          ),
+          PopupMenuButton<DateTime>(
+            enabled: onSelectDay != null && days.isNotEmpty,
+            tooltip: '日付',
+            onSelected: onSelectDay,
+            itemBuilder: (context) => [
+              for (final day in days)
+                PopupMenuItem<DateTime>(
+                  value: day,
+                  child: Text(
+                    '${day.month}月${day.day}日(${_weekday(day)})',
+                    style: textStyle.copyWith(
+                      fontWeight: day == selectedDay
+                          ? FontWeight.bold
+                          : FontWeight.normal,
+                    ),
+                  ),
+                ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: dropdownLabel(
+                selectedDay == null
+                    ? '--日(-)'
+                    : '${selectedDay!.day}日(${_weekday(selectedDay!)})',
+              ),
+            ),
+          ),
+          PopupMenuButton<int>(
+            tooltip: '放送帯',
+            onSelected: onSelectBand,
+            itemBuilder: (context) => [
+              const PopupMenuItem<int>(
+                value: terrestrialBroadcastingType,
+                child: Text('地上', style: textStyle),
+              ),
+              const PopupMenuItem<int>(
+                value: bsBroadcastingType,
+                child: Text('BS', style: textStyle),
+              ),
+              if (showCs)
+                const PopupMenuItem<int>(
+                  value: csBroadcastingType,
+                  child: Text('CS', style: textStyle),
+                ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: dropdownLabel(_bandLabel(band)),
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            icon: const Icon(Icons.search, size: 20),
+            tooltip: '番組検索',
+            onPressed: onSearch,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh, size: 20),
+            tooltip: '更新',
+            onPressed: onRefresh,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Folds its child away vertically when [hidden]
 /// (plan 212), animating the height so the grid grows
 /// smoothly instead of jumping.
@@ -827,6 +1062,13 @@ class _CollapsibleChrome extends StatelessWidget {
 class _GuideView extends StatefulWidget {
   const _GuideView({
     required this.layout,
+    required this.honke,
+    required this.chromeHidden,
+    required this.band,
+    required this.showCs,
+    required this.onSelectBand,
+    required this.onSearch,
+    required this.onRefresh,
     required this.reg,
     required this.reservedIndex,
     required this.reservedStyle,
@@ -842,6 +1084,7 @@ class _GuideView extends StatefulWidget {
     required this.diag,
     required this.onVisibleDay,
     required this.rulerController,
+    required this.rightRulerController,
     required this.bodyController,
     required this.gridController,
     required this.scrolledToNow,
@@ -849,6 +1092,20 @@ class _GuideView extends StatefulWidget {
   });
 
   final EpgHeaderLayout layout;
+
+  /// The honke style renders (plan 225): the 36dp
+  /// chrome, black tabs, rainbow rulers and dense cells
+  /// replace the classic parameters of the same grid.
+  final bool honke;
+
+  /// The compact layout's scroll-driven chrome hiding
+  /// (plan 212), applied to the honke chrome too.
+  final bool chromeHidden;
+  final int band;
+  final bool showCs;
+  final ValueChanged<int> onSelectBand;
+  final VoidCallback onSearch;
+  final VoidCallback onRefresh;
   final RegisteredNasne reg;
 
   /// Which events already have a reservation (plan 120).
@@ -887,6 +1144,7 @@ class _GuideView extends StatefulWidget {
   /// without the grid being rebuilt for the new day.
   final ValueChanged<DateTime> onVisibleDay;
   final ScrollController rulerController;
+  final ScrollController rightRulerController;
   final ScrollController bodyController;
   final ScrollController gridController;
   final bool scrolledToNow;
@@ -984,6 +1242,18 @@ class _GuideViewState extends State<_GuideView> {
     });
   }
 
+  /// The honke chrome's 現在 button: the same landing
+  /// as today's day jump (one hour before now), without
+  /// touching the parent's selected-day state.
+  void _jumpToNow() {
+    final today = _EpgScreenState._jstDateOf(DateTime.now());
+    if (_days.contains(today)) {
+      setState(() => _visibleDay = today);
+      widget.onVisibleDay(today);
+    }
+    _jumpToDay(today);
+  }
+
   @override
   void didUpdateWidget(_GuideView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -1012,11 +1282,39 @@ class _GuideViewState extends State<_GuideView> {
     final gridController = widget.gridController;
     final scrolledToNow = widget.scrolledToNow;
     final onScrolledToNow = widget.onScrolledToNow;
-    final metrics = computeEpgZoomMetrics(zoomScale);
+    final honke = widget.honke;
+    final channelHeaderHeight = honke
+        ? epgHonkeChannelHeaderHeight
+        : widget.layout.channelHeaderHeight;
+    final metrics = computeEpgZoomMetrics(
+      zoomScale,
+      honke: honke,
+      gridViewportWidth:
+          MediaQuery.sizeOf(context).width -
+          (honke ? epgHonkeRulerWidth * 2 : _rulerWidth + 1),
+    );
     final from = guide.from;
     final to = guide.to;
     if (from == null || to == null || guide.services.isEmpty) {
-      return const Center(child: Text('番組データがありません。'));
+      if (!honke) {
+        return const Center(child: Text('番組データがありません。'));
+      }
+      return Column(
+        children: [
+          _HonkeChrome(
+            days: const [],
+            selectedDay: null,
+            onSelectDay: null,
+            onNow: null,
+            band: widget.band,
+            showCs: widget.showCs,
+            onSelectBand: widget.onSelectBand,
+            onSearch: widget.onSearch,
+            onRefresh: widget.onRefresh,
+          ),
+          const Expanded(child: Center(child: Text('番組データがありません。'))),
+        ],
+      );
     }
     final firstDay = _EpgScreenState._jstDateOf(from);
     final lastDay = _EpgScreenState._jstDateOf(
@@ -1080,32 +1378,57 @@ class _GuideViewState extends State<_GuideView> {
       });
     }
 
+    void selectDay(DateTime selected) {
+      setState(() => _visibleDay = selected);
+      onSelectDay(selected);
+      _jumpToDay(selected);
+    }
+
     return Column(
       children: [
-        _DaySelector(
-          layout: widget.layout,
-          days: days,
-          selected: day,
-          onSelect: (selected) {
-            setState(() => _visibleDay = selected);
-            onSelectDay(selected);
-            _jumpToDay(selected);
-          },
-        ),
-        const Divider(height: 1),
+        if (honke)
+          _CollapsibleChrome(
+            hidden: widget.chromeHidden,
+            child: _HonkeChrome(
+              days: days,
+              selectedDay: day,
+              onSelectDay: selectDay,
+              onNow: _jumpToNow,
+              band: widget.band,
+              showCs: widget.showCs,
+              onSelectBand: widget.onSelectBand,
+              onSearch: widget.onSearch,
+              onRefresh: widget.onRefresh,
+            ),
+          )
+        else ...[
+          _DaySelector(
+            layout: widget.layout,
+            days: days,
+            selected: day,
+            onSelect: selectDay,
+          ),
+          const Divider(height: 1),
+        ],
         Expanded(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
-                width: _rulerWidth,
+                width: honke ? epgHonkeRulerWidth : _rulerWidth,
                 child: Column(
                   children: [
-                    SizedBox(height: widget.layout.channelHeaderHeight),
+                    SizedBox(
+                      height: channelHeaderHeight,
+                      child: honke
+                          ? const ColoredBox(color: Colors.white)
+                          : null,
+                    ),
                     Expanded(
                       child: _TimeRuler(
                         controller: rulerController,
                         metrics: metrics,
+                        honke: honke,
                         timelineStart: timelineStart,
                         firstDay: firstDay,
                         dayCount: days.length,
@@ -1114,7 +1437,7 @@ class _GuideViewState extends State<_GuideView> {
                   ],
                 ),
               ),
-              const VerticalDivider(width: 1),
+              if (!honke) const VerticalDivider(width: 1),
               Expanded(
                 // The viewport size drives the 2D
                 // virtualisation: only columns / hours
@@ -1132,6 +1455,7 @@ class _GuideViewState extends State<_GuideView> {
                         children: [
                           _ChannelHeader(
                             layout: widget.layout,
+                            honke: honke,
                             services: guide.services,
                             logos: logos,
                             metrics: metrics,
@@ -1141,6 +1465,7 @@ class _GuideViewState extends State<_GuideView> {
                           ),
                           Expanded(
                             child: _DayGrid(
+                              honke: honke,
                               reg: reg,
                               guide: guide,
                               reservedIndex: reservedIndex,
@@ -1156,8 +1481,7 @@ class _GuideViewState extends State<_GuideView> {
                               gridController: gridController,
                               viewportWidth: constraints.maxWidth,
                               viewportHeight:
-                                  constraints.maxHeight -
-                                  widget.layout.channelHeaderHeight,
+                                  constraints.maxHeight - channelHeaderHeight,
                               cache: _cache,
                               initialWindowStart:
                                   !scrolledToNow && days.contains(today)
@@ -1173,6 +1497,28 @@ class _GuideViewState extends State<_GuideView> {
                   ),
                 ),
               ),
+              if (honke)
+                SizedBox(
+                  width: epgHonkeRulerWidth,
+                  child: Column(
+                    children: [
+                      const SizedBox(
+                        height: epgHonkeChannelHeaderHeight,
+                        child: ColoredBox(color: Colors.white),
+                      ),
+                      Expanded(
+                        child: _TimeRuler(
+                          controller: widget.rightRulerController,
+                          metrics: metrics,
+                          honke: true,
+                          timelineStart: timelineStart,
+                          firstDay: firstDay,
+                          dayCount: days.length,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -1233,6 +1579,7 @@ class _DaySelector extends StatelessWidget {
 class _ChannelHeader extends StatefulWidget {
   const _ChannelHeader({
     required this.layout,
+    required this.honke,
     required this.services,
     required this.logos,
     required this.metrics,
@@ -1242,6 +1589,7 @@ class _ChannelHeader extends StatefulWidget {
   });
 
   final EpgHeaderLayout layout;
+  final bool honke;
   final List<EpgServiceGuide> services;
   final Map<int, List<int>> logos;
   final EpgZoomMetrics metrics;
@@ -1288,8 +1636,22 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
     final viewportWidth = widget.viewportWidth;
     final cache = widget.cache;
     final theme = Theme.of(context);
-    return SizedBox(
-      height: widget.layout.channelHeaderHeight,
+    // Subchannels wear the grey tab in the honke style:
+    // the same structural rules the subchannel switch
+    // uses (terrestrial per-transport-stream, BS
+    // auxiliary ids), over the services on show.
+    final channels = [for (final service in services) service.channel];
+    final subchannels = widget.honke
+        ? {
+            ...subchannelServiceIds(channels),
+            ...bsSubchannelServiceIds(channels),
+          }
+        : const <int>{};
+    return Container(
+      height: widget.honke
+          ? epgHonkeChannelHeaderHeight
+          : widget.layout.channelHeaderHeight,
+      color: widget.honke ? Colors.white : null,
       child: Builder(
         builder: (context) {
           final offset = gridController.hasClients
@@ -1307,39 +1669,45 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
               for (var i = range.first; i < range.lastExclusive; i++)
                 SizedBox(
                   width: metrics.channelWidth,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: widget.layout.compact ? 2 : 4,
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (cache.logoBytes(
-                              logos,
-                              services[i].channel.serviceId,
-                            ) !=
-                            null)
-                          ChannelLogoPlate(
-                            bytes: cache.logoBytes(
-                              logos,
-                              services[i].channel.serviceId,
-                            )!,
-                            width: metrics.channelWidth - 12,
-                            height: widget.layout.channelLogoHeight,
+                  child: widget.honke
+                      ? _honkeTab(
+                          services[i],
+                          cache.logoBytes(logos, services[i].channel.serviceId),
+                          subchannels.contains(services[i].channel.serviceId),
+                        )
+                      : Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: widget.layout.compact ? 2 : 4,
                           ),
-                        Text(
-                          services[i].channel.serviceName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: metrics.headerFontSize,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (cache.logoBytes(
+                                    logos,
+                                    services[i].channel.serviceId,
+                                  ) !=
+                                  null)
+                                ChannelLogoPlate(
+                                  bytes: cache.logoBytes(
+                                    logos,
+                                    services[i].channel.serviceId,
+                                  )!,
+                                  width: metrics.channelWidth - 12,
+                                  height: widget.layout.channelLogoHeight,
+                                ),
+                              Text(
+                                services[i].channel.serviceName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: metrics.headerFontSize,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
                           ),
-                          textAlign: TextAlign.center,
                         ),
-                      ],
-                    ),
-                  ),
                 ),
               SizedBox(
                 width:
@@ -1352,12 +1720,66 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
       ),
     );
   }
+
+  /// One honke channel tab (plan 225): the glossy black
+  /// (subchannels grey) 24dp tab, rounded at the bottom
+  /// corners only, white-framed, carrying the station
+  /// logo, the 3-digit number and the station name in
+  /// white bold LogoTypeGothic.
+  Widget _honkeTab(EpgServiceGuide service, List<int>? logo, bool sub) {
+    final channel = service.channel;
+    final number = formatChannelNumber3(channel.channelNumber);
+    final style = TextStyle(
+      fontFamily: epgHonkeTitleFont,
+      fontSize: widget.metrics.headerFontSize,
+      fontWeight: FontWeight.w700,
+      color: Colors.white,
+      height: 1.1,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1),
+      child: Container(
+        height: epgHonkeChannelHeaderHeight,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: sub ? epgHonkeSubTabGradient : epgHonkeTabGradient,
+          ),
+          border: Border.all(color: Colors.white, width: 1),
+          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: Row(
+          children: [
+            if (logo != null) ...[
+              ChannelLogoPlate(bytes: logo, width: 30, height: 15),
+              const SizedBox(width: 3),
+            ],
+            if (number != null) ...[
+              Text(number, style: style),
+              const SizedBox(width: 3),
+            ],
+            Expanded(
+              child: Text(
+                channel.serviceName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _TimeRuler extends StatefulWidget {
   const _TimeRuler({
     required this.controller,
     required this.metrics,
+    required this.honke,
     required this.timelineStart,
     required this.firstDay,
     required this.dayCount,
@@ -1365,6 +1787,7 @@ class _TimeRuler extends StatefulWidget {
 
   final ScrollController controller;
   final EpgZoomMetrics metrics;
+  final bool honke;
 
   /// The continuous axis's start instant (plan 189.3).
   final DateTime timelineStart;
@@ -1434,34 +1857,78 @@ class _TimeRulerState extends State<_TimeRuler> {
             return Stack(
               children: [
                 for (var hour = firstHour; hour < lastHour; hour++)
-                  Positioned(
-                    top: hour * 60 * metrics.pxPerMinute + 2,
-                    left: 0,
-                    right: 0,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (hour % 24 == 0)
+                  if (widget.honke)
+                    // The honke rainbow ruler (plan 225):
+                    // each hour block wears its three-hour
+                    // band colour, the hour number centred
+                    // in the block in white bold, and the
+                    // 0:00 boundary carries a white line.
+                    Positioned(
+                      top: hour * 60 * metrics.pxPerMinute,
+                      left: 0,
+                      right: 0,
+                      height: 60 * metrics.pxPerMinute,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: ColoredBox(
+                              color: epgHonkeBandColor(hour % 24),
+                            ),
+                          ),
+                          Center(
+                            child: Text(
+                              '${hour % 24}',
+                              style: TextStyle(
+                                fontFamily: epgHonkeTitleFont,
+                                fontSize: metrics.timeFontSize,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                          if (hour % 24 == 0)
+                            const Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: SizedBox(
+                                height: 1.5,
+                                child: ColoredBox(color: Colors.white),
+                              ),
+                            ),
+                        ],
+                      ),
+                    )
+                  else
+                    Positioned(
+                      top: hour * 60 * metrics.pxPerMinute + 2,
+                      left: 0,
+                      right: 0,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (hour % 24 == 0)
+                            Text(
+                              '${widget.firstDay.add(Duration(days: hour ~/ 24)).month}/'
+                              '${widget.firstDay.add(Duration(days: hour ~/ 24)).day}',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: metrics.timeFontSize,
+                                fontWeight: FontWeight.bold,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
                           Text(
-                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).month}/'
-                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).day}',
+                            '${hour % 24}',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.bodySmall?.copyWith(
                               fontSize: metrics.timeFontSize,
-                              fontWeight: FontWeight.bold,
-                              color: theme.colorScheme.primary,
                             ),
                           ),
-                        Text(
-                          '${hour % 24}',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: metrics.timeFontSize,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
               ],
             );
           },
@@ -1473,6 +1940,7 @@ class _TimeRulerState extends State<_TimeRuler> {
 
 class _DayGrid extends StatefulWidget {
   const _DayGrid({
+    required this.honke,
     required this.reg,
     required this.guide,
     required this.reservedIndex,
@@ -1492,6 +1960,7 @@ class _DayGrid extends StatefulWidget {
     this.initialWindowStart,
   });
 
+  final bool honke;
   final RegisteredNasne reg;
   final EpgGuide guide;
   final EpgReservedIndex reservedIndex;
@@ -1633,6 +2102,8 @@ class _DayGridState extends State<_DayGrid> {
             );
             return Stack(
               children: [
+                if (widget.honke)
+                  const Positioned.fill(child: ColoredBox(color: Colors.white)),
                 for (var hour = firstHour; hour <= lastHour; hour++)
                   Positioned(
                     top: hour * 60 * metrics.pxPerMinute,
@@ -1645,11 +2116,16 @@ class _DayGridState extends State<_DayGrid> {
                     // it (plan 189.3).
                     child: epgIsMidnightHour(hour)
                         ? Container(
-                            height: 2,
-                            color: Theme.of(context).colorScheme.primary
-                                .withValues(alpha: 0.6),
+                            height: widget.honke ? 1.5 : 2,
+                            color: widget.honke
+                                ? epgHonkeGold
+                                : Theme.of(context).colorScheme.primary
+                                      .withValues(alpha: 0.6),
                           )
-                        : const Divider(height: 1),
+                        : Divider(
+                            height: 1,
+                            color: widget.honke ? epgHonkeCellEdge : null,
+                          ),
                   ),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1673,6 +2149,7 @@ class _DayGridState extends State<_DayGrid> {
                               windowEnd,
                             ))
                               _EventTile(
+                                honke: widget.honke,
                                 key: ValueKey(
                                   '${services[i].channel.serviceId}-${event.eventId}-${event.start}',
                                 ),
@@ -1731,6 +2208,7 @@ class _DayGridState extends State<_DayGrid> {
 class _EventTile extends StatelessWidget {
   const _EventTile({
     super.key,
+    required this.honke,
     required this.event,
     required this.channel,
     required this.channelName,
@@ -1746,6 +2224,7 @@ class _EventTile extends StatelessWidget {
     required this.metrics,
   });
 
+  final bool honke;
   final EpgEvent event;
   final Channel channel;
   final String channelName;
@@ -1794,6 +2273,200 @@ class _EventTile extends StatelessWidget {
   /// (epg_zoom.dart).
   final EpgZoomMetrics metrics;
 
+  /// The honke cell (plan 225, adopted from nullpon19's
+  /// fork mod.17): square corners, a minute box at the
+  /// top-left in the three-hour band's high-contrast
+  /// colour, the title clipped (never ellipsised) for as
+  /// many lines as it needs, the description excerpt
+  /// under it in KosugiMaru, orange square attribute
+  /// badges, only drama / movie / anime tinted, ended
+  /// events sunk, and a reserved event filled with its
+  /// time band's colour under white text.
+  Widget _buildHonke(BuildContext context, double top, double height) {
+    final jst = event.start.toUtc().add(const Duration(hours: 9));
+    final ended = !event.end.isAfter(DateTime.now());
+    final gradient = epgHonkeGenreGradient(event.genreLevel1);
+    final BoxDecoration decoration;
+    if (suppressed) {
+      decoration = const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: epgHonkeCellEdge, width: 0.7)),
+      );
+    } else if (reserved) {
+      decoration = BoxDecoration(
+        color: epgHonkeBandColor(jst.hour),
+        border: const Border(
+          bottom: BorderSide(color: epgHonkeCellEdge, width: 0.7),
+        ),
+      );
+    } else if (ended) {
+      decoration = const BoxDecoration(
+        color: epgHonkeEndedBackground,
+        border: Border(bottom: BorderSide(color: epgHonkeCellEdge, width: 0.7)),
+      );
+    } else if (gradient != null) {
+      decoration = BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: gradient,
+        ),
+        border: const Border(
+          bottom: BorderSide(color: epgHonkeCellEdge, width: 0.7),
+        ),
+      );
+    } else {
+      decoration = const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: epgHonkeCellEdge, width: 0.7)),
+      );
+    }
+    final titleColor = reserved
+        ? Colors.white
+        : ended
+        ? epgHonkeEndedText
+        : const Color(0xFF1A1B1E);
+    final titleStyle = TextStyle(
+      fontFamily: epgHonkeTitleFont,
+      fontSize: metrics.titleFontSize,
+      fontWeight: FontWeight.w700,
+      color: titleColor,
+      height: 1.25,
+    );
+    final title = event.title;
+    final marks = title == null
+        ? const ParsedBroadcastTitle(cleanTitle: '')
+        : parseBroadcastTitleBadges(title);
+    final excerpt = epgHonkeExcerpt(
+      shortText: event.shortText,
+      description: event.description,
+    );
+    // Measure the title's line need at the cell's text
+    // width so the description takes exactly the lines
+    // the title leaves (epgHonkeCellTextPlan).
+    final badgeWidth = marks.attributeMarks.length * 16.0;
+    final textWidth = math.max(
+      24.0,
+      metrics.channelWidth - metrics.minuteBoxSize - 6 - badgeWidth,
+    );
+    var titleLinesNeeded = 1;
+    if (title != null && marks.cleanTitle.isNotEmpty) {
+      final painter = TextPainter(
+        text: TextSpan(text: marks.cleanTitle, style: titleStyle),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: textWidth);
+      titleLinesNeeded = painter.computeLineMetrics().length;
+      painter.dispose();
+    }
+    final plan = epgHonkeCellTextPlan(
+      height: height - 2,
+      titleLineHeightPx: metrics.titleLineHeightPx,
+      descriptionLineHeightPx: metrics.descriptionFontSize * 1.25,
+      titleLinesNeeded: titleLinesNeeded,
+      hasExcerpt: excerpt != null,
+    );
+    return Positioned(
+      top: top,
+      left: 0,
+      right: 0,
+      height: height,
+      child: DecoratedBox(
+        decoration: decoration,
+        child: Material(
+          color: Colors.transparent,
+          clipBehavior: Clip.hardEdge,
+          child: InkWell(
+            onTap: () => showEpgEventDetail(
+              context,
+              reg: reg,
+              channel: channel,
+              channelName: channelName,
+              event: event,
+              onWatch: onWatch,
+              reservedSchedule: reservedSchedule,
+              onDeleteReserved: onDeleteReserved,
+            ),
+            child: suppressed
+                ? const SizedBox.expand()
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: metrics.minuteBoxSize,
+                        height: metrics.minuteBoxSize,
+                        color: epgHonkeMinuteBoxColor(jst.hour, ended: ended),
+                        alignment: Alignment.center,
+                        child: Text(
+                          jst.minute.toString().padLeft(2, '0'),
+                          style: TextStyle(
+                            fontFamily: epgHonkeTitleFont,
+                            fontSize: metrics.minuteBoxSize * 0.62,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 1, right: 2),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: title == null
+                                        ? const SizedBox.shrink()
+                                        : BroadcastTitleText(
+                                            title: title,
+                                            style: titleStyle,
+                                            maxLines: plan.titleLines,
+                                            overflow: TextOverflow.clip,
+                                            inverted: reserved,
+                                          ),
+                                  ),
+                                  for (final mark in marks.attributeMarks)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 2),
+                                      child: BroadcastMarkBadge(
+                                        label: mark,
+                                        honke: true,
+                                        inverted: reserved,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (excerpt != null && plan.descriptionLines > 0)
+                                Text(
+                                  excerpt,
+                                  maxLines: plan.descriptionLines,
+                                  overflow: TextOverflow.clip,
+                                  style: TextStyle(
+                                    fontFamily: epgHonkeBodyFont,
+                                    fontSize: metrics.descriptionFontSize,
+                                    color: reserved
+                                        ? Colors.white
+                                        : ended
+                                        ? epgHonkeEndedText
+                                        : const Color(0xFF44464B),
+                                    height: 1.25,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1806,6 +2479,7 @@ class _EventTile extends StatelessWidget {
     );
     final top = geometry.topPx;
     final height = geometry.heightPx;
+    if (honke) return _buildHonke(context, top, height.toDouble());
     final title = event.title;
     // The title's broadcast marks (字 / 再 / ...), shown
     // as miniature badges on the time line; the title

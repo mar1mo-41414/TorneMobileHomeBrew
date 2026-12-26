@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/core.dart';
 import '../core/dtcp/chase_resume.dart';
+import '../ui/epg_guide_style.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
 import '../ui/player_deinterlace_policy.dart';
@@ -288,6 +289,68 @@ final epgReservedStyleProvider =
     NotifierProvider<EpgReservedStyleNotifier, EpgReservedStyle>(
       EpgReservedStyleNotifier.new,
     );
+
+/// Whether this process runs on a mobile platform
+/// (iOS / Android). The honke guide style (plan 225) is
+/// mobile-only; tests override this to exercise it on a
+/// desktop host.
+final epgMobilePlatformProvider = Provider<bool>(
+  (ref) => Platform.isIOS || Platform.isAndroid,
+);
+
+/// The programme guide's display style (plan 225,
+/// adopted from nullpon19's fork mod.17): honke-style or
+/// classic, persisted in the key-value store. Nothing
+/// stored is honke — the mobile default — so a phone
+/// that never touches the setting gets the new grid,
+/// while desktop and TV keep the classic one through
+/// [epgHonkeEffectiveProvider] regardless.
+class EpgGuideStyleNotifier extends Notifier<EpgGuideStyle> {
+  static const _key = 'epg_guide_style';
+
+  bool _userSet = false;
+
+  @override
+  EpgGuideStyle build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (!ref.mounted || _userSet) return;
+      state = parseEpgGuideStyle(value);
+      ref.read(diagLogProvider)(
+        DiagCategory.epgGuideStyle,
+        'epg guide style: restored ${state.name}',
+      );
+    });
+    return EpgGuideStyle.honke;
+  }
+
+  Future<void> set(EpgGuideStyle style) async {
+    _userSet = true;
+    state = style;
+    ref.read(diagLogProvider)(
+      DiagCategory.epgGuideStyle,
+      'epg guide style: set ${style.name}',
+    );
+    await ref.read(keyValueStoreProvider).write(_key, style.name);
+  }
+}
+
+final epgGuideStyleProvider =
+    NotifierProvider<EpgGuideStyleNotifier, EpgGuideStyle>(
+      EpgGuideStyleNotifier.new,
+    );
+
+/// Whether the honke guide actually renders on this
+/// device: the stored choice, gated to mobile non-TV
+/// (see epgHonkeEffective in ui/epg_guide_style.dart).
+final epgHonkeEffectiveProvider = Provider<bool>((ref) {
+  return epgHonkeEffective(
+    style: ref.watch(epgGuideStyleProvider),
+    isMobilePlatform: ref.watch(epgMobilePlatformProvider),
+    isTv: ref.watch(appVariantProvider).isTv,
+  );
+});
 
 /// The playback quality every viewing starts with: an
 /// explicit DR / 3倍 / モバイル choice (fork import: tak's
@@ -1237,7 +1300,11 @@ DeviceServices assembleDeviceServices(
     // before any request was sent.
     deviceInfo: WebApiDeviceInfoService(authed),
     settings: WebApiSettingsService(authed),
-    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs, diagLog: diagLog),
+    schedules: SoapScheduleService(
+      soap: soap,
+      controlUrl: xsrs,
+      diagLog: diagLog,
+    ),
     titles: catalog,
     metadata: metadata,
     live: DlnaLiveCatalogService(metadata: metadata),
