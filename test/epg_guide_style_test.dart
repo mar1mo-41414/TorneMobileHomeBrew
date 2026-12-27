@@ -300,7 +300,7 @@ void main() {
       await pumpGuide(tester, mobile: true);
       // The 36dp chrome: now button, band dropdown.
       expect(find.text('現在'), findsOneWidget);
-      expect(find.text('地上'), findsOneWidget);
+      expect(find.text('地デジ'), findsOneWidget);
       // No classic app bar title or day chips.
       expect(find.text('番組表'), findsNothing);
       expect(find.byType(ChoiceChip), findsNothing);

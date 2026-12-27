@@ -234,6 +234,39 @@ List<RegisteredNasne> filterRegistrations(
   ];
 }
 
+/// The discovered devices that are not registered yet
+/// (plan 226): the settings discovery list hides units
+/// already registered, so re-running discovery does not
+/// offer the same nasne again. A found device counts as
+/// registered when its host matches a registration's
+/// host (trimmed, case-insensitive) or when both UDNs
+/// are non-empty and match exactly after trimming.
+/// Empty UDNs never match each other — a manually
+/// entered registration and a description without a UDN
+/// must not hide an unrelated unit. Discovery order is
+/// preserved.
+List<NasneDevice> unregisteredDiscoveredDevices(
+  List<NasneDevice> found,
+  List<RegisteredNasne> registrations,
+) {
+  bool isRegistered(NasneDevice device) {
+    final host = device.host.trim().toLowerCase();
+    final udn = device.udn.trim();
+    for (final reg in registrations) {
+      if (host.isNotEmpty && host == reg.host.trim().toLowerCase()) {
+        return true;
+      }
+      if (udn.isNotEmpty && udn == reg.udn.trim()) return true;
+    }
+    return false;
+  }
+
+  return [
+    for (final device in found)
+      if (!isRegistered(device)) device,
+  ];
+}
+
 /// Aggregated device information from the `status/*Get` reads (plan 12.5).
 class DeviceInfo {
   const DeviceInfo({

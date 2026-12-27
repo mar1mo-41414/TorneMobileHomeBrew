@@ -930,8 +930,129 @@ class _HonkeChrome extends StatelessWidget {
   static String _bandLabel(int band) => switch (band) {
     bsBroadcastingType => 'BS',
     csBroadcastingType => 'CS',
-    _ => '地上',
+    _ => '地デジ',
   };
+
+  /// One chrome dropdown (plan 226): the official client
+  /// centres its date / band popups on the screen (date
+  /// centre at 50% of the width, band centre at about
+  /// 72%, measured on the official app) instead of
+  /// anchoring them under the tapped label, so the menu
+  /// is placed by centre fraction with a fixed width
+  /// (36% of the screen width, clamped to 132-176dp),
+  /// its top at the button's bottom edge. Items are
+  /// centred, the selected one carries a pink round
+  /// check, and hairlines separate the rows.
+  Widget _dropdown<T>({
+    required String tooltip,
+    required String label,
+    required bool enabled,
+    required double centerFraction,
+    required List<({T value, String label, bool selected})> items,
+    required ValueChanged<T>? onSelected,
+    required TextStyle textStyle,
+  }) {
+    return Builder(
+      builder: (buttonContext) => InkWell(
+        onTap: !enabled
+            ? null
+            : () async {
+                final box = buttonContext.findRenderObject()! as RenderBox;
+                final buttonTopLeft = box.localToGlobal(Offset.zero);
+                final screen = MediaQuery.sizeOf(buttonContext);
+                final width = (screen.width * 0.36).clamp(132.0, 176.0);
+                final left = (screen.width * centerFraction - width / 2).clamp(
+                  8.0,
+                  screen.width - width - 8,
+                );
+                final top = buttonTopLeft.dy + box.size.height;
+                final selected = await showMenu<T>(
+                  context: buttonContext,
+                  position: RelativeRect.fromLTRB(
+                    left,
+                    top,
+                    screen.width - left - width,
+                    0,
+                  ),
+                  constraints: BoxConstraints.tightFor(width: width),
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: const BorderSide(color: Color(0xFFD7D9DF)),
+                  ),
+                  menuPadding: EdgeInsets.zero,
+                  items: [
+                    for (var i = 0; i < items.length; i++) ...[
+                      if (i > 0) const PopupMenuDivider(height: 1),
+                      PopupMenuItem<T>(
+                        value: items[i].value,
+                        height: 38,
+                        padding: EdgeInsets.zero,
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 38,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              if (items[i].selected)
+                                const Positioned(
+                                  left: 12,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: Color(0xFFE91E63),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Padding(
+                                      padding: EdgeInsets.all(3),
+                                      child: Icon(
+                                        Icons.check,
+                                        size: 12,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Text(
+                                items[i].label,
+                                textAlign: TextAlign.center,
+                                style: textStyle,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+                if (selected != null) onSelected?.call(selected);
+              },
+        child: Tooltip(
+          message: tooltip,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: enabled
+                      ? textStyle
+                      : textStyle.copyWith(color: const Color(0xFF9A9CA3)),
+                ),
+                Icon(
+                  Icons.arrow_drop_down,
+                  size: 16,
+                  color: enabled
+                      ? const Color(0xFF1A1B1E)
+                      : const Color(0xFF9A9CA3),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -939,13 +1060,6 @@ class _HonkeChrome extends StatelessWidget {
       fontFamily: epgHonkeBodyFont,
       fontSize: 14,
       color: Color(0xFF1A1B1E),
-    );
-    Widget dropdownLabel(String label) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: textStyle),
-        const Icon(Icons.arrow_drop_down, size: 16, color: Color(0xFF1A1B1E)),
-      ],
     );
     return Container(
       height: epgHonkeChromeHeight,
@@ -968,55 +1082,49 @@ class _HonkeChrome extends StatelessWidget {
             ),
             child: const Text('現在', style: textStyle),
           ),
-          PopupMenuButton<DateTime>(
-            enabled: onSelectDay != null && days.isNotEmpty,
+          _dropdown<DateTime>(
             tooltip: '日付',
-            onSelected: onSelectDay,
-            itemBuilder: (context) => [
+            label: selectedDay == null
+                ? '--日(-)'
+                : '${selectedDay!.day}日(${_weekday(selectedDay!)})',
+            enabled: onSelectDay != null && days.isNotEmpty,
+            centerFraction: 0.5,
+            items: [
               for (final day in days)
-                PopupMenuItem<DateTime>(
+                (
                   value: day,
-                  child: Text(
-                    '${day.month}月${day.day}日(${_weekday(day)})',
-                    style: textStyle.copyWith(
-                      fontWeight: day == selectedDay
-                          ? FontWeight.bold
-                          : FontWeight.normal,
-                    ),
-                  ),
+                  label: '${day.day}日(${_weekday(day)})',
+                  selected: day == selectedDay,
                 ),
             ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-              child: dropdownLabel(
-                selectedDay == null
-                    ? '--日(-)'
-                    : '${selectedDay!.day}日(${_weekday(selectedDay!)})',
-              ),
-            ),
+            onSelected: onSelectDay,
+            textStyle: textStyle,
           ),
-          PopupMenuButton<int>(
+          _dropdown<int>(
             tooltip: '放送帯',
-            onSelected: onSelectBand,
-            itemBuilder: (context) => [
-              const PopupMenuItem<int>(
+            label: _bandLabel(band),
+            enabled: true,
+            centerFraction: 0.72,
+            items: [
+              (
                 value: terrestrialBroadcastingType,
-                child: Text('地上', style: textStyle),
+                label: '地デジ',
+                selected: band == terrestrialBroadcastingType,
               ),
-              const PopupMenuItem<int>(
+              (
                 value: bsBroadcastingType,
-                child: Text('BS', style: textStyle),
+                label: 'BS',
+                selected: band == bsBroadcastingType,
               ),
               if (showCs)
-                const PopupMenuItem<int>(
+                (
                   value: csBroadcastingType,
-                  child: Text('CS', style: textStyle),
+                  label: 'CS',
+                  selected: band == csBroadcastingType,
                 ),
             ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-              child: dropdownLabel(_bandLabel(band)),
-            ),
+            onSelected: onSelectBand,
+            textStyle: textStyle,
           ),
           const Spacer(),
           IconButton(
@@ -1753,7 +1861,12 @@ class _ChannelHeaderState extends State<_ChannelHeader> {
         child: Row(
           children: [
             if (logo != null) ...[
-              ChannelLogoPlate(bytes: logo, width: 30, height: 15),
+              ChannelLogoPlate(
+                bytes: logo,
+                width: 30,
+                height: 15,
+                backgroundColor: Colors.black,
+              ),
               const SizedBox(width: 3),
             ],
             if (number != null) ...[

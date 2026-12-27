@@ -109,6 +109,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final selected = ref.watch(selectedRegistrationProvider);
     final displayNames = ref.watch(nasneDisplayNamesProvider);
     final debugSettings = ref.watch(debugSettingsProvider);
+    // Discovery results hide units that are already
+    // registered (plan 226), so a unit registered from
+    // this list disappears from it. While the
+    // registrations are loading or failed to load, every
+    // found unit stays visible (fail-open): hiding a
+    // unit on a guess would strand first-time setup.
+    final found = _found;
+    final visibleFound = found == null
+        ? null
+        : (registrations.isLoading ||
+              registrations.hasError ||
+              !registrations.hasValue)
+        ? found
+        : unregisteredDiscoveredDevices(found, registrations.value!);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('設定')),
@@ -233,9 +247,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const SizedBox(height: 12),
                   const DiscoveryChecklist(),
                 ],
-                if (_found != null) ...[
+                if (found != null) ...[
                   const SizedBox(height: 8),
-                  if (_found!.isEmpty)
+                  if (found.isEmpty)
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -251,8 +265,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         const Text('それでも見つからない場合は、下の手動登録も使えます。'),
                       ],
                     )
+                  else if (visibleFound!.isEmpty)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('未登録の nasne はありませんでした。'),
+                        const SizedBox(height: 12),
+                        FilledButton.tonal(
+                          onPressed: _searching ? null : _discover,
+                          child: const Text('もう一度探す'),
+                        ),
+                      ],
+                    )
                   else
-                    for (final device in _found!)
+                    for (final device in visibleFound)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.tv_outlined),

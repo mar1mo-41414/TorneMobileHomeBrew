@@ -68,19 +68,25 @@ class ChannelNumberBadge extends StatelessWidget {
 
 /// A station logo at a fixed size with no added padding
 /// (see the library comment). The plate behind it is
-/// white because the served logos are drawn for a light
-/// ground; it hugs the image box exactly.
+/// white by default because the served logos are drawn
+/// for a light ground; it hugs the image box exactly.
+/// The honke guide's black channel tabs pass a black
+/// [backgroundColor] instead (plan 226): logos drawn as
+/// white lettering on a transparent ground would vanish
+/// on a white plate there.
 class ChannelLogoPlate extends StatelessWidget {
   const ChannelLogoPlate({
     super.key,
     required this.bytes,
     this.width = 44,
     this.height = 24,
+    this.backgroundColor = Colors.white,
   });
 
   final List<int> bytes;
   final double width;
   final double height;
+  final Color backgroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -89,7 +95,7 @@ class ChannelLogoPlate extends StatelessWidget {
       child: Container(
         width: width,
         height: height,
-        color: Colors.white,
+        color: backgroundColor,
         child: Image.memory(
           bytes is Uint8List ? bytes as Uint8List : Uint8List.fromList(bytes),
           fit: BoxFit.contain,
