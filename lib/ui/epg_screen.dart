@@ -1071,77 +1071,127 @@ class _HonkeChrome extends StatelessWidget {
         ),
         border: Border(bottom: BorderSide(color: epgHonkeGold, width: 1.5)),
       ),
-      child: Row(
-        children: [
-          TextButton(
-            onPressed: onNow,
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, epgHonkeChromeHeight),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      // The controls sit at fixed fractions of the width
+      // (plan 227), matching the official chrome: now on
+      // the left, the date at the screen's centre, the
+      // band right of centre, search and refresh at the
+      // right edge. A plain row packed them all to the
+      // left, which read as a different screen.
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // On a narrow screen the band's centre stops
+          // short of the search / refresh pair so the
+          // label never slides under the icons.
+          final bandFraction = epgHonkeChromeBandFraction.clamp(
+            0.0,
+            (constraints.maxWidth - 104) / constraints.maxWidth,
+          );
+          Widget at(double fraction, Widget child) => Positioned(
+            left: constraints.maxWidth * fraction,
+            top: 0,
+            bottom: 0,
+            child: FractionalTranslation(
+              translation: const Offset(-0.5, 0),
+              child: Center(child: child),
             ),
-            child: const Text('現在', style: textStyle),
-          ),
-          _dropdown<DateTime>(
-            tooltip: '日付',
-            label: selectedDay == null
-                ? '--日(-)'
-                : '${selectedDay!.day}日(${_weekday(selectedDay!)})',
-            enabled: onSelectDay != null && days.isNotEmpty,
-            centerFraction: 0.5,
-            items: [
-              for (final day in days)
-                (
-                  value: day,
-                  label: '${day.day}日(${_weekday(day)})',
-                  selected: day == selectedDay,
+          );
+          return Stack(
+            children: [
+              at(
+                epgHonkeChromeNowFraction,
+                TextButton(
+                  onPressed: onNow,
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, epgHonkeChromeHeight),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('現在', style: textStyle),
                 ),
-            ],
-            onSelected: onSelectDay,
-            textStyle: textStyle,
-          ),
-          _dropdown<int>(
-            tooltip: '放送帯',
-            label: _bandLabel(band),
-            enabled: true,
-            centerFraction: 0.72,
-            items: [
-              (
-                value: terrestrialBroadcastingType,
-                label: '地デジ',
-                selected: band == terrestrialBroadcastingType,
               ),
-              (
-                value: bsBroadcastingType,
-                label: 'BS',
-                selected: band == bsBroadcastingType,
-              ),
-              if (showCs)
-                (
-                  value: csBroadcastingType,
-                  label: 'CS',
-                  selected: band == csBroadcastingType,
+              at(
+                epgHonkeChromeDateFraction,
+                _dropdown<DateTime>(
+                  tooltip: '日付',
+                  label: selectedDay == null
+                      ? '--日(-)'
+                      : '${selectedDay!.day}日(${_weekday(selectedDay!)})',
+                  enabled: onSelectDay != null && days.isNotEmpty,
+                  centerFraction: epgHonkeChromeDateFraction,
+                  items: [
+                    for (final day in days)
+                      (
+                        value: day,
+                        label: '${day.day}日(${_weekday(day)})',
+                        selected: day == selectedDay,
+                      ),
+                  ],
+                  onSelected: onSelectDay,
+                  textStyle: textStyle,
                 ),
+              ),
+              at(
+                bandFraction,
+                _dropdown<int>(
+                  tooltip: '放送帯',
+                  label: _bandLabel(band),
+                  enabled: true,
+                  centerFraction: epgHonkeChromeBandFraction,
+                  items: [
+                    (
+                      value: terrestrialBroadcastingType,
+                      label: '地デジ',
+                      selected: band == terrestrialBroadcastingType,
+                    ),
+                    (
+                      value: bsBroadcastingType,
+                      label: 'BS',
+                      selected: band == bsBroadcastingType,
+                    ),
+                    if (showCs)
+                      (
+                        value: csBroadcastingType,
+                        label: 'CS',
+                        selected: band == csBroadcastingType,
+                      ),
+                  ],
+                  onSelected: onSelectBand,
+                  textStyle: textStyle,
+                ),
+              ),
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.search, size: 20),
+                      tooltip: '番組検索',
+                      onPressed: onSearch,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, size: 20),
+                      tooltip: '更新',
+                      onPressed: onRefresh,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
-            onSelected: onSelectBand,
-            textStyle: textStyle,
-          ),
-          const Spacer(),
-          IconButton(
-            icon: const Icon(Icons.search, size: 20),
-            tooltip: '番組検索',
-            onPressed: onSearch,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh, size: 20),
-            tooltip: '更新',
-            onPressed: onRefresh,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

@@ -273,8 +273,12 @@ void main() {
       );
     }
 
-    Future<void> pumpGuide(WidgetTester tester, {required bool mobile}) async {
-      tester.view.physicalSize = const Size(390, 844);
+    Future<void> pumpGuide(
+      WidgetTester tester, {
+      required bool mobile,
+      Size size = const Size(390, 844),
+    }) async {
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
@@ -311,6 +315,61 @@ void main() {
       // The channel tab: 3-digit number and station name.
       expect(find.text('001'), findsOneWidget);
       expect(find.text('テスト局'), findsOneWidget);
+    });
+
+    testWidgets('the honke chrome places its controls by fraction', (
+      tester,
+    ) async {
+      await pumpGuide(tester, mobile: true);
+      final date = find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            (widget.data?.contains('日(') ?? false) &&
+            widget.data != '現在',
+      );
+      expect(date, findsOneWidget);
+      // Now on the left, the date at the screen's centre,
+      // the band right of centre, search at the right
+      // edge (plan 227).
+      expect(
+        tester.getCenter(find.text('現在')).dx,
+        closeTo(390 * epgHonkeChromeNowFraction, 2),
+      );
+      expect(
+        tester.getCenter(date).dx,
+        closeTo(390 * epgHonkeChromeDateFraction, 10),
+      );
+      expect(
+        tester.getCenter(find.text('地デジ')).dx,
+        closeTo(390 * epgHonkeChromeBandFraction, 10),
+      );
+      expect(
+        tester.getCenter(find.byIcon(Icons.search)).dx,
+        closeTo(390 - 72, 2),
+      );
+      expect(
+        tester.getCenter(find.byIcon(Icons.refresh)).dx,
+        closeTo(390 - 24, 2),
+      );
+    });
+
+    testWidgets('the honke chrome keeps its proportions in landscape', (
+      tester,
+    ) async {
+      await pumpGuide(tester, mobile: true, size: const Size(844, 390));
+      final date = find.byWidgetPredicate(
+        (widget) => widget is Text && (widget.data?.contains('日(') ?? false),
+      );
+      expect(date, findsOneWidget);
+      expect(
+        tester.getCenter(date).dx,
+        closeTo(844 * epgHonkeChromeDateFraction, 10),
+      );
+      expect(
+        tester.getCenter(find.text('地デジ')).dx,
+        closeTo(844 * epgHonkeChromeBandFraction, 10),
+      );
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('desktop keeps the classic grid', (tester) async {

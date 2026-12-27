@@ -73,6 +73,16 @@ const String epgHonkeBodyFont = 'KosugiMaru';
 /// refresh.
 const double epgHonkeChromeHeight = 36;
 
+/// Where the honke chrome's controls sit, as fractions
+/// of the chrome's width (plan 227): the now button on
+/// the left, the date at the screen's centre, the band
+/// right of centre, and search / refresh at the right
+/// edge. Fractions, not fixed offsets, so the layout
+/// keeps its proportions in landscape too.
+const double epgHonkeChromeNowFraction = 0.16;
+const double epgHonkeChromeDateFraction = 0.5;
+const double epgHonkeChromeBandFraction = 0.72;
+
 /// The honke channel header's height: the 24dp black tab.
 const double epgHonkeChannelHeaderHeight = 24;
 
