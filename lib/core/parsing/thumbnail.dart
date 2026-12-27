@@ -18,15 +18,26 @@
 /// two file-embedded globals — the key below and an
 /// all-zero IV — so every unit's thumbnails decrypt with
 /// the same app-common constant. The plaintext is a
-/// 360x240 UYVY (YUV 4:2:2) frame: 360 * 240 * 2 = 172,800
-/// bytes. Decrypted frames were matched against the same
+/// 360x240 YUV 4:2:2 frame: 360 * 240 * 2 = 172,800
+/// bytes. Its byte order is NOT standard UYVY
+/// ([U, Y_left, V, Y_right]): measured on a stock unit
+/// (plan 228, 2026-12-28, seven frames from two titles)
+/// the pair order is [U, Y_right, V, Y_left] — the two
+/// luma bytes are swapped within each pair, while the
+/// U/V positions are the usual ones. Reading it as
+/// standard UYVY swaps every adjacent pixel pair and
+/// turns the whole frame into a two-pixel comb mosaic
+/// (pair-boundary column differences about twice the
+/// in-pair ones; after the swap they match, and on-screen
+/// captions become readable). Decrypted frames were
+/// matched against the same
 /// recordings streamed over DTCP-IP (correlation 0.74–0.90
 /// at the expected ~15-second positions), so the format is
 /// confirmed, and plan 97's "cannot be rendered" conclusion
 /// is corrected: the frames render fine once decrypted.
 ///
 /// [decodeThumbnailPayload] performs that decryption and
-/// converts UYVY to a 24-bit BMP the image widgets can
+/// converts the frame to a 24-bit BMP the image widgets can
 /// consume directly. [extractThumbnailImage] stays as the
 /// defensive path if a unit ever embeds a plain image.
 library;
@@ -144,8 +155,9 @@ int? thumbnailEntryForPosition(List<Duration> positions, Duration target) {
 
 /// Decrypts a `recordedContentThumbnailGet` payload
 /// (AES-128-CBC, app-common key, zero IV) and converts the
-/// 360x240 UYVY plaintext to a 24-bit BMP. Returns null for
-/// any payload that is not exactly one frame.
+/// 360x240 plaintext (pair order [U, Y_right, V, Y_left],
+/// see the library comment) to a 24-bit BMP. Returns null
+/// for any payload that is not exactly one frame.
 Uint8List? decodeThumbnailPayload(List<int> payload) {
   if (payload.length != thumbnailPayloadSize) return null;
   final cipher = CBCBlockCipher(AESEngine())
@@ -164,9 +176,12 @@ Uint8List? decodeThumbnailPayload(List<int> payload) {
   return _uyvyToBmp(plain);
 }
 
-/// UYVY (packed YUV 4:2:2, chroma shared per pixel pair)
-/// to 24-bit BMP. Colour conversion is BT.601 full-range —
-/// the conversion the plan 99 verification renders used.
+/// Packed YUV 4:2:2 (chroma shared per pixel pair) to
+/// 24-bit BMP. The pair order is [U, Y_right, V, Y_left]
+/// (plan 228), so the left pixel takes uyvy[src + 3] and
+/// the right one uyvy[src + 1] — the reverse of standard
+/// UYVY. Colour conversion is BT.601 full-range — the
+/// conversion the plan 99 verification renders used.
 Uint8List _uyvyToBmp(Uint8List uyvy) {
   const rowBytes = thumbnailWidth * 3;
   const imageBytes = rowBytes * thumbnailHeight;
@@ -192,7 +207,9 @@ Uint8List _uyvyToBmp(Uint8List uyvy) {
       final u = uyvy[src] - 128;
       final v = uyvy[src + 2] - 128;
       for (var k = 0; k < 2; k++) {
-        final luma = uyvy[src + 1 + 2 * k];
+        // k = 0 is the left pixel, whose luma is the pair's
+        // second luma byte; k = 1 (right) takes the first.
+        final luma = uyvy[src + 3 - 2 * k];
         final r = (luma + 1.402 * v).round();
         final g = (luma - 0.344136 * u - 0.714136 * v).round();
         final b = (luma + 1.772 * u).round();

@@ -2,7 +2,9 @@
 /// from the thumbnailMapGet binary payload by magic bytes.
 /// Plan 99: the map's entry count, and the decode of the
 /// real payload format — AES-128-CBC (app-common key, zero
-/// IV) over a 360x240 UYVY frame, served as a BMP.
+/// IV) over a 360x240 YUV 4:2:2 frame, served as a BMP.
+/// Plan 228: the pair order is [U, Y_right, V, Y_left],
+/// not standard UYVY.
 library;
 
 import 'dart:typed_data';
@@ -280,6 +282,45 @@ void main() {
       expect(bmp[57], 9);
       expect(bmp[58], 0);
       expect(bmp[59], 254);
+    });
+
+    test('luma order within a pair is right-then-left (plan 228)', () {
+      // A solid frame cannot tell the two luma bytes apart,
+      // which is how the swapped assignment survived from
+      // the first implementation. This frame gives the left
+      // and right pixel of every pair clearly different
+      // luma, varying along the row, with neutral chroma so
+      // each output pixel is grey at its luma value.
+      // Plaintext pair order is [U, Y_right, V, Y_left].
+      final frame = Uint8List(thumbnailPayloadSize);
+      for (var y = 0; y < thumbnailHeight; y++) {
+        for (var x = 0; x < thumbnailWidth; x += 2) {
+          final i = (y * thumbnailWidth + x) * 2;
+          final pair = x ~/ 2;
+          frame[i] = 128; // U
+          frame[i + 1] = 200 - pair; // Y_right
+          frame[i + 2] = 128; // V
+          frame[i + 3] = 30 + pair; // Y_left
+        }
+      }
+      final bmp = decodeThumbnailPayload(encrypt(frame))!;
+      // BMP rows are bottom-up, but luma depends only on x,
+      // so the first stored row reads left to right as
+      // 30, 200, 31, 199, 32, 198, ... in BGR triples.
+      // The pre-fix (standard UYVY) assignment produced
+      // 200, 30, 199, 31, ... — every pair swapped.
+      const expected = [30, 200, 31, 199, 32, 198, 33, 197];
+      for (var px = 0; px < expected.length; px++) {
+        final dst = 54 + px * 3;
+        expect(bmp[dst], expected[px], reason: 'pixel $px B');
+        expect(bmp[dst + 1], expected[px], reason: 'pixel $px G');
+        expect(bmp[dst + 2], expected[px], reason: 'pixel $px R');
+      }
+      // The last pair of the row follows the same order.
+      final lastPair = thumbnailWidth ~/ 2 - 1;
+      final dst = 54 + (thumbnailWidth - 2) * 3;
+      expect(bmp[dst], 30 + lastPair);
+      expect(bmp[dst + 3], 200 - lastPair);
     });
   });
 }
