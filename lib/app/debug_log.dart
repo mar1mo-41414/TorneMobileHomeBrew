@@ -43,6 +43,7 @@ class DebugSettings {
       DiagCategory.autoRecord,
       DiagCategory.seekPreview,
       DiagCategory.epgGuideStyle,
+      DiagCategory.recNgDelete,
     },
   });
 
@@ -130,6 +131,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.autoRecord => 'おまかせ録画',
   DiagCategory.seekPreview => 'シークバーのサムネイルプレビュー',
   DiagCategory.epgGuideStyle => '番組表スタイル (本家風)',
+  DiagCategory.recNgDelete => '録画失敗リスト削除',
 };
 
 /// Appends diagnostics lines to timestamped files under

@@ -110,6 +110,17 @@ class WebApiDeviceInfoService implements DeviceInfoService {
   }
 
   @override
+  Future<void> deleteRecNg(String id) async {
+    await _transport.postJson(
+      WebApiEndpoints.recNgListDelete,
+      form: {'id': id},
+    );
+  }
+
+  @override
+  Future<void> deleteAllRecNg() => deleteRecNg('0');
+
+  @override
   Future<ClientInfo> getClientInfo() async {
     final json = await _transport.getJson(WebApiEndpoints.requestClientInfoGet);
     final client = json['client'];

@@ -85,6 +85,10 @@ enum DiagCategory {
   /// setting changes and the effective style the guide
   /// renders with.
   epgGuideStyle,
+
+  /// Recording-failure list deletion on the unit (plan 229):
+  /// single / all delete requests and their outcomes.
+  recNgDelete,
 }
 
 /// A category-filtered diagnostics sink handle.

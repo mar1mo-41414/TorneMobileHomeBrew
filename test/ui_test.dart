@@ -182,6 +182,13 @@ class FakeDeviceInfo implements DeviceInfoService {
 
   @override
   Future<List<RecNgItem>> listRecNg() async => const [];
+  final List<String> deletedRecNgIds = [];
+
+  @override
+  Future<void> deleteRecNg(String id) async => deletedRecNgIds.add(id);
+
+  @override
+  Future<void> deleteAllRecNg() async => deletedRecNgIds.add('0');
 
   @override
   Future<ClientInfo> getClientInfo() async => const ClientInfo();

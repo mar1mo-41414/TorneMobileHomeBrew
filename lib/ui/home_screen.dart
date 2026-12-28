@@ -8,11 +8,11 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
 import 'home_assistant_overlay.dart';
-import 'rec_ng_dismissal.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -342,27 +342,17 @@ class _RecNgSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final recNg = ref.watch(recNgProvider(reg));
-    final dismissedKeys = ref.watch(dismissedRecNgKeysProvider);
     return SectionCard(
       title: '録画失敗',
       icon: Icons.videocam_off_outlined,
       child: asyncSection(recNg, (items) {
-        // Dismissed entries (fork import) leave this app's
-        // displays only; the unit's list keeps its history
-        // (its deletion call is deliberately unused).
-        final visible = visibleRecNgItems(reg, items, dismissedKeys);
-        final hiddenCount = items.length - visible.length;
-        if (visible.isEmpty) {
-          return Text(
-            hiddenCount > 0
-                ? '表示中の録画失敗はありません (確認済み $hiddenCount 件を非表示中)'
-                : '録画失敗はありません',
-          );
+        if (items.isEmpty) {
+          return const Text('録画失敗はありません');
         }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final item in visible)
+            for (final item in items)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
@@ -376,9 +366,9 @@ class _RecNgSection extends ConsumerWidget {
                     ),
                     IconButton(
                       icon: const Icon(Icons.close, size: 18),
-                      tooltip: '確認済みとして非表示にする',
+                      tooltip: 'この録画失敗を削除する',
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => _dismissOne(context, ref, item),
+                      onPressed: () => _deleteOne(context, ref, item),
                     ),
                   ],
                 ),
@@ -386,64 +376,78 @@ class _RecNgSection extends ConsumerWidget {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
-                onPressed: () => _dismissAll(context, ref, visible),
-                child: const Text('すべて確認済みにする'),
+                onPressed: () => _deleteAll(context, ref, items.length),
+                child: const Text('すべて削除する'),
               ),
             ),
-            if (hiddenCount > 0)
-              Text(
-                '確認済み $hiddenCount 件を非表示中',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
           ],
         );
       }, onRetry: () => ref.invalidate(recNgProvider(reg))),
     );
   }
 
-  Future<void> _dismissOne(
+  Future<void> _deleteOne(
     BuildContext context,
     WidgetRef ref,
     RecNgItem item,
   ) async {
-    final key = recNgDismissKey(reg, item);
-    await ref.read(dismissedRecNgKeysProvider.notifier).dismiss(key);
-    if (!context.mounted) return;
-    // The dismissal is display-side and reversible: the snack
-    // offers the way back, so a stray tap costs nothing.
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('録画失敗を確認済みにしました'),
-          action: SnackBarAction(
-            label: '元に戻す',
-            onPressed: () =>
-                ref.read(dismissedRecNgKeysProvider.notifier).restore(key),
-          ),
-        ),
-      );
+    // Deletion erases the unit's own history and cannot be
+    // undone (plan 229), so it asks first — the old app-side
+    // dismissal needed no dialog because it had an undo.
+    final ok = await confirmDialog(
+      context,
+      title: '録画失敗を削除する',
+      message:
+          '「${item.title ?? '(タイトルなし)'}」の録画失敗を、'
+          'nasne 本体の履歴から削除しますか？\n'
+          '(元に戻すことはできません)',
+      confirmLabel: '削除する',
+    );
+    if (!ok) return;
+    final diag = ref.read(diagLogProvider);
+    try {
+      await ref
+          .read(deviceServicesProvider(reg))
+          .deviceInfo
+          .deleteRecNg(item.id);
+      diag(DiagCategory.recNgDelete, 'deleted one entry id=${item.id}');
+    } catch (e) {
+      diag(DiagCategory.recNgDelete, 'delete one failed id=${item.id}: $e');
+      if (context.mounted) showSnack(context, '録画失敗の削除に失敗しました');
+      return;
+    }
+    ref.invalidate(recNgProvider(reg));
+    if (context.mounted) showSnack(context, '録画失敗を削除しました');
   }
 
-  Future<void> _dismissAll(
+  Future<void> _deleteAll(
     BuildContext context,
     WidgetRef ref,
-    List<RecNgItem> visible,
+    int count,
   ) async {
     final ok = await confirmDialog(
       context,
-      title: '録画失敗をすべて確認済みにする',
+      title: '録画失敗をすべて削除する',
       message:
-          '表示中の録画失敗 ${visible.length} 件をすべて確認済みとして、'
-          'このアプリの表示から外しますか？\n'
-          '(nasne 本体の履歴は消去されません。再インストールすると再表示されます)',
-      confirmLabel: 'すべて確認済みにする',
+          '録画失敗 $count 件をすべて、nasne 本体の履歴から削除しますか？\n'
+          '(元に戻すことはできません)',
+      confirmLabel: 'すべて削除する',
     );
     if (!ok) return;
-    await ref.read(dismissedRecNgKeysProvider.notifier).dismissAll([
-      for (final item in visible) recNgDismissKey(reg, item),
-    ]);
-    if (context.mounted) showSnack(context, '録画失敗をすべて確認済みにしました');
+    final diag = ref.read(diagLogProvider);
+    try {
+      // The section shows the unit's whole list (no app-side
+      // hidden set any more), so "all" is the unit's clear-all
+      // (id=0), not a per-entry loop.
+      await ref.read(deviceServicesProvider(reg)).deviceInfo.deleteAllRecNg();
+      diag(DiagCategory.recNgDelete, 'deleted all entries count=$count');
+    } catch (e) {
+      diag(DiagCategory.recNgDelete, 'delete all failed count=$count: $e');
+      if (context.mounted) showSnack(context, '録画失敗の削除に失敗しました');
+      return;
+    }
+    ref.invalidate(recNgProvider(reg));
+    if (context.mounted) showSnack(context, '録画失敗をすべて削除しました');
   }
 }
 

@@ -143,6 +143,18 @@ void main() {
       );
     });
 
+    test('recNg deletion has its own log switch, default on', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.recNgDelete),
+      );
+      expect(diagCategoryLabel(DiagCategory.recNgDelete), '録画失敗リスト削除');
+      expect(
+        DebugSettings.decodeCategories('ake,ui'),
+        contains(DiagCategory.recNgDelete),
+      );
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

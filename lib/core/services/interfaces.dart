@@ -49,6 +49,14 @@ abstract interface class DeviceInfoService {
   Future<List<Channel>> listChannels(int broadcastingType);
   Future<LiveStatus> getLiveStatus();
   Future<List<RecNgItem>> listRecNg();
+
+  /// Deletes one recording-failure entry from the unit's own
+  /// list by its exact [id] (plan 229). Irreversible.
+  Future<void> deleteRecNg(String id);
+
+  /// Clears the unit's whole recording-failure list
+  /// (`id=0`, plan 229). Irreversible.
+  Future<void> deleteAllRecNg();
   Future<ClientInfo> getClientInfo();
 
   /// The number of DTCP-IP clients the unit currently

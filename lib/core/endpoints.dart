@@ -228,6 +228,17 @@ abstract final class WebApiEndpoints {
     authRequired: true,
   );
 
+  /// Recording-failure list deletion (plan 229): `id` is one
+  /// entry's id from `status/recNgListGet`, or `0` to clear
+  /// the unit's whole list. Verified on a real unit
+  /// 2026-12-28 (one entry removed, the rest untouched).
+  static const recNgListDelete = WebApiEndpoint(
+    '/config/recNgListDelete',
+    method: 'POST',
+    requiredParams: ['id'],
+    authRequired: true,
+  );
+
   static const List<WebApiEndpoint> all = [
     softwareVersionGet,
     updateCheck,
@@ -266,6 +277,7 @@ abstract final class WebApiEndpoints {
     pinVerify,
     boxNameSet,
     mobileBitrateInfoSet,
+    recNgListDelete,
   ];
 }
 

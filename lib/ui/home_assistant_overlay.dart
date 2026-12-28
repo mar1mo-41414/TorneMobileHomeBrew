@@ -24,19 +24,15 @@ import '../app/variant.dart';
 import '../core/core.dart';
 import 'home_assistant_3d.dart';
 import 'nasuka_speech_policy.dart';
-import 'rec_ng_dismissal.dart';
 
 const String nasukaDismissQuery = 'お前を消す方法';
 
 /// The recording failures Nasuka's lines count: the unit's
-/// list without the entries the viewer has dismissed in this
-/// app (fork import), so the failure line matches what the
-/// home screen shows.
-List<RecNgItem>? _visibleRecNg(WidgetRef ref, RegisteredNasne reg) {
-  final items = ref.read(recNgProvider(reg)).value;
-  if (items == null) return null;
-  return visibleRecNgItems(reg, items, ref.read(dismissedRecNgKeysProvider));
-}
+/// list as-is, matching what the home screen shows (plan
+/// 229: confirmed entries are deleted on the unit itself,
+/// so there is no app-side hidden set any more).
+List<RecNgItem>? _visibleRecNg(WidgetRef ref, RegisteredNasne reg) =>
+    ref.read(recNgProvider(reg)).value;
 
 /// Nasuka's entry greeting, with the configured speech [suffix]
 /// substituted like every other line.
