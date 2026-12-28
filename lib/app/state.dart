@@ -335,9 +335,10 @@ final recNgProvider = FutureProvider.family<List<RecNgItem>, RegisteredNasne>(
 );
 
 /// The recording-failure entries the viewer has confirmed and
-/// dismissed (fork import; see ui/rec_ng_dismissal.dart). The
-/// unit's failure list is read-only, so dismissal is an
-/// app-side display set, persisted as the entries' composite
+/// dismissed (fork import; see ui/rec_ng_dismissal.dart).
+/// Dismissal is an app-side display set — the unit's deletion
+/// call exists but is deliberately unused, so the unit's
+/// history stays intact — persisted as the entries' composite
 /// keys in the key-value store: the unit's history is never
 /// touched, and the failure records themselves are not deleted
 /// anywhere — a reinstall simply shows them again.

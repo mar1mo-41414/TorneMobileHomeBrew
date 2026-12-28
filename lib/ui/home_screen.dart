@@ -348,8 +348,8 @@ class _RecNgSection extends ConsumerWidget {
       icon: Icons.videocam_off_outlined,
       child: asyncSection(recNg, (items) {
         // Dismissed entries (fork import) leave this app's
-        // displays only; the unit's list is read-only and
-        // keeps its history.
+        // displays only; the unit's list keeps its history
+        // (its deletion call is deliberately unused).
         final visible = visibleRecNgItems(reg, items, dismissedKeys);
         final hiddenCount = items.length - visible.length;
         if (visible.isEmpty) {

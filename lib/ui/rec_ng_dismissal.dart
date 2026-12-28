@@ -1,9 +1,14 @@
 /// Dismissal of recording-failure entries (fork import).
 ///
-/// The unit's failure list (`status/recNgListGet`) is read-only:
-/// there is no call that clears it, so a failure the viewer has
-/// seen and dealt with stays on the list forever and the home
-/// screen keeps reporting it. The fork's answer — adopted here —
+/// A failure the viewer has seen and dealt with stays on the
+/// unit's failure list (`status/recNgListGet`) and the home
+/// screen keeps reporting it. The unit does have a deletion
+/// call (`POST /config/recNgListDelete`, `id=<id>` deletes one
+/// entry, `id=0` clears all; verified on a real unit
+/// 2026-12-28), but this app deliberately does not use it:
+/// the unit's history is the record, and erasing it from a
+/// viewing app would destroy it for every other client. The
+/// fork's answer — adopted here —
 /// is an app-side dismissal set: entries the viewer marks as
 /// confirmed are hidden from the app's displays, while the
 /// unit's own history is never touched (the data-preservation
