@@ -55,6 +55,7 @@ export 'services/interfaces.dart';
 export 'services/live_catalog.dart';
 export 'services/metadata.dart';
 export 'services/nasne_health.dart';
+export 'services/initial_setup.dart';
 export 'services/nasne_speed_test.dart';
 export 'services/paged_list.dart';
 export 'services/playback.dart';

@@ -203,6 +203,26 @@ abstract interface class SettingsService {
   Future<int> getMobileBitrate();
   Future<void> setBoxName(String name);
   Future<void> setMobileBitrate(int bitrateInfo);
+
+  /// Initial setup (plan 230), following the unit's own
+  /// Web UI: [setArea] writes the viewing area (the
+  /// official table's `areaIdentifierCode` / `pref` pair,
+  /// plan 19), the terrestrial channel scan rebuilds the
+  /// 地デジ channel list, and [finishSetup] marks setup
+  /// complete. The scan is terrestrial only — the Web UI
+  /// never scans BS/CS (fixed satellite channel list, no
+  /// measured satellite scan), so no band parameter is
+  /// offered here. [finishSetup] is sent only after the
+  /// scan progress reaches 100%; a failed or cancelled
+  /// scan must not call it.
+  Future<void> setArea({
+    required int areaIdentifierCode,
+    required int pref,
+  });
+  Future<void> startTerrestrialChannelScan();
+  Future<ChannelScanProgress> getTerrestrialChannelScanProgress();
+  Future<void> cancelTerrestrialChannelScan();
+  Future<void> finishSetup();
 }
 
 /// Live channels: the DMS LiveTuner tree (plan 39). Each channel

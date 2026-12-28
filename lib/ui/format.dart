@@ -231,6 +231,67 @@ const _areaNamesByPair = <(int, int), String>{
   (62, 48): '沖縄',
 };
 
+/// One selectable area of the official table: the
+/// (`areaIdentifierCode`, `pref`) pair is the key the unit
+/// is written with (plan 230), [name] its official label.
+class AreaOption {
+  const AreaOption({
+    required this.areaIdentifierCode,
+    required this.pref,
+    required this.name,
+  });
+
+  final int areaIdentifierCode;
+  final int pref;
+  final String name;
+}
+
+/// Every area of the official table, in picker order:
+/// north to south by `pref`, with the two island extras
+/// folded back beside their prefectures (Tokyo islands
+/// 49 after Tokyo 14, Kagoshima islands 50 after
+/// Kagoshima 47) instead of trailing after Okinawa.
+/// Within one `pref` (the Hokkaido splits) the table's
+/// own order is kept.
+final List<AreaOption> areaOptions = _buildAreaOptions();
+
+List<AreaOption> _buildAreaOptions() {
+  double orderKey(int pref) => switch (pref) {
+    49 => 14.5,
+    50 => 47.5,
+    _ => pref.toDouble(),
+  };
+  final entries = _areaNamesByPair.entries.toList();
+  final indexed = [
+    for (var i = 0; i < entries.length; i++) (i, entries[i]),
+  ];
+  indexed.sort((a, b) {
+    final byPref = orderKey(a.$2.key.$2).compareTo(orderKey(b.$2.key.$2));
+    return byPref != 0 ? byPref : a.$1.compareTo(b.$1);
+  });
+  return [
+    for (final (_, entry) in indexed)
+      AreaOption(
+        areaIdentifierCode: entry.key.$1,
+        pref: entry.key.$2,
+        name: entry.value,
+      ),
+  ];
+}
+
+/// The [AreaOption] for an exact (code, pref) pair, or
+/// null when the pair is not in the official table.
+AreaOption? areaOptionForPair(int? areaIdentifierCode, int? pref) {
+  if (areaIdentifierCode == null || pref == null) return null;
+  for (final option in areaOptions) {
+    if (option.areaIdentifierCode == areaIdentifierCode &&
+        option.pref == pref) {
+      return option;
+    }
+  }
+  return null;
+}
+
 /// pref -> name for the prefs that identify exactly one area (all
 /// except Hokkaido's 1 and 2). Derived from [_areaNamesByPair].
 final _areaNameByUniquePref = _buildUniquePrefIndex();

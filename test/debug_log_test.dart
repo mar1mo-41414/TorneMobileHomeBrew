@@ -155,6 +155,21 @@ void main() {
       );
     });
 
+    test('initial setup has its own log switch, default on', () {
+      expect(
+        const DebugSettings().categories,
+        contains(DiagCategory.initialSetup),
+      );
+      expect(
+        diagCategoryLabel(DiagCategory.initialSetup),
+        '初期設定 (地域・チャンネルスキャン)',
+      );
+      expect(
+        DebugSettings.decodeCategories('ake,ui'),
+        contains(DiagCategory.initialSetup),
+      );
+    });
+
     test('category set round-trips through its encoding', () {
       const settings = DebugSettings(
         master: true,

@@ -30,6 +30,7 @@ import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'feature_credits.dart';
 import 'format.dart';
+import 'initial_setup_screen.dart';
 import 'jikkyo_settings_screen.dart';
 import 'nasne_speed_test_screen.dart';
 import 'nasuka_speech_policy.dart';
@@ -176,7 +177,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       padding: EdgeInsets.all(16),
                       child: Text('絞り込みに合う nasne はありません。'),
                     ),
-                  for (final reg in visible)
+                  for (final reg in visible) ...[
                     ListTile(
                       // Tapping the row selects the device, as the
                       // radio icon promises; the popup menu keeps
@@ -219,12 +220,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             child: Text('nasneHOME を開く'),
                           ),
                           const PopupMenuItem(
+                            value: 'setup',
+                            child: Text('初期設定・地域変更・再スキャン'),
+                          ),
+                          const PopupMenuItem(
                             value: 'remove',
                             child: Text('登録を解除'),
                           ),
                         ],
                       ),
                     ),
+                    // A unit whose initial setup never
+                    // finished gets a prominent entry right
+                    // under its row (plan 230), not just
+                    // the menu item above.
+                    InitialSetupBanner(reg: reg),
+                  ],
                 ],
               );
             },
@@ -870,6 +881,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (!opened) {
           showSnack(context, 'ブラウザを開けませんでした');
         }
+      case 'setup':
+        await Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => InitialSetupScreen(reg: reg),
+          ),
+        );
       case 'remove':
         final ok = await confirmDialog(
           context,

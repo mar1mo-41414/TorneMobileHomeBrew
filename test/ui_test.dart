@@ -562,6 +562,30 @@ class FakeSettings implements SettingsService {
 
   @override
   Future<void> setMobileBitrate(int bitrateInfo) async {}
+
+  /// Initial-setup calls in order (plan 230).
+  final List<String> setupCalls = [];
+
+  @override
+  Future<void> setArea({
+    required int areaIdentifierCode,
+    required int pref,
+  }) async => setupCalls.add('setArea:$areaIdentifierCode/$pref');
+
+  @override
+  Future<void> startTerrestrialChannelScan() async =>
+      setupCalls.add('scanStart');
+
+  @override
+  Future<ChannelScanProgress> getTerrestrialChannelScanProgress() async =>
+      const ChannelScanProgress(status: 1, completePercent: 0);
+
+  @override
+  Future<void> cancelTerrestrialChannelScan() async =>
+      setupCalls.add('scanCancel');
+
+  @override
+  Future<void> finishSetup() async => setupCalls.add('finishSetup');
 }
 
 class FakeMetadata implements MetadataService {

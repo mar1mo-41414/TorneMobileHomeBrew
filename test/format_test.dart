@@ -53,6 +53,28 @@ void main() {
     expect(areaLabel('62', '48'), '沖縄');
   });
 
+  test('areaOptions lists all 56 areas in picker order', () {
+    expect(areaOptions, hasLength(56));
+    // Pairs are unique: the pair is the write key (plan 230).
+    final pairs = {
+      for (final o in areaOptions) (o.areaIdentifierCode, o.pref),
+    };
+    expect(pairs, hasLength(56));
+    // North to south; the island extras sit beside their
+    // prefectures, not after Okinawa.
+    final names = [for (final o in areaOptions) o.name];
+    expect(names.indexOf('東京（島部）'), names.indexOf('東京') + 1);
+    expect(
+      names.indexOf('鹿児島（南西諸島）'),
+      names.indexOf('鹿児島') + 1,
+    );
+    expect(names.last, '沖縄');
+    expect(areaOptionForPair(55, 41)?.name, '福岡');
+    expect(areaOptionForPair(12, 2)?.name, '北海道（旭川・空知）');
+    expect(areaOptionForPair(99, 41), isNull);
+    expect(areaOptionForPair(null, 41), isNull);
+  });
+
   test('areaLabel disambiguates the split areas by the pair', () {
     // areaIdentifierCode 12, 23 and 58 each cover two areas; only
     // the (code, pref) pair tells them apart (plan 19).

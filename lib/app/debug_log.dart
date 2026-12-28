@@ -44,6 +44,7 @@ class DebugSettings {
       DiagCategory.seekPreview,
       DiagCategory.epgGuideStyle,
       DiagCategory.recNgDelete,
+      DiagCategory.initialSetup,
     },
   });
 
@@ -132,6 +133,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.seekPreview => 'シークバーのサムネイルプレビュー',
   DiagCategory.epgGuideStyle => '番組表スタイル (本家風)',
   DiagCategory.recNgDelete => '録画失敗リスト削除',
+  DiagCategory.initialSetup => '初期設定 (地域・チャンネルスキャン)',
 };
 
 /// Appends diagnostics lines to timestamped files under

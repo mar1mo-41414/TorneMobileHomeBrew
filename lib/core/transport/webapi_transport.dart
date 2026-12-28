@@ -110,6 +110,7 @@ class WebApiTransport {
   Future<Map<String, dynamic>> postJson(
     WebApiEndpoint endpoint, {
     Map<String, String> form = const {},
+    Duration? timeout,
   }) async {
     _checkParams(endpoint, form);
     final body = Uri(queryParameters: form).query;
@@ -129,7 +130,7 @@ class WebApiTransport {
     try {
       final resp = await _client
           .post(_uri(endpoint, const {}), headers: headers, body: body)
-          .timeout(timeout);
+          .timeout(timeout ?? this.timeout);
       return _decodeJson(endpoint, resp);
     } on NasneError {
       rethrow;

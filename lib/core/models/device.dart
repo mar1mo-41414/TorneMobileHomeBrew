@@ -294,6 +294,28 @@ class DeviceInfo {
   final bool? updateExists;
 }
 
+/// One `config/channelScanProgressGet` reading (plan 230).
+///
+/// [status] 1 is failure-or-idle (an idle unit also reports
+/// `status=1 / 0%`); [completePercent] 100 is completion.
+/// Judging a running scan from these two values takes the
+/// context of a successful Start — see ChannelScanTracker.
+class ChannelScanProgress {
+  const ChannelScanProgress({
+    required this.status,
+    required this.completePercent,
+  });
+
+  final int status;
+  final int completePercent;
+
+  factory ChannelScanProgress.fromJson(Map<String, dynamic> json) =>
+      ChannelScanProgress(
+        status: optInt(json, 'status') ?? 1,
+        completePercent: optInt(json, 'completePercent') ?? 0,
+      );
+}
+
 /// One entry of `status/HDDListGet`.
 ///
 /// Entries are told apart by [id]: id 0 is the internal drive and

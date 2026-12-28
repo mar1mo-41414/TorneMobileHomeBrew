@@ -13,6 +13,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
 import 'home_assistant_overlay.dart';
+import 'initial_setup_screen.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
@@ -196,6 +197,29 @@ class _DeviceSection extends ConsumerWidget {
             FieldRow(label: 'アドレス', value: reg.host),
             if (d.updateExists == true)
               const FieldRow(label: '更新', value: 'ソフトウェア更新があります'),
+            // Initial setup (plan 230): an unfinished unit
+            // gets the prominent banner; a finished one
+            // keeps a quiet re-scan entry beside the area
+            // it would change.
+            if (d.finishSetup == false)
+              InitialSetupBanner(
+                reg: reg,
+                padding: const EdgeInsets.only(top: 12),
+              )
+            else if (d.finishSetup == true)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => InitialSetupScreen(reg: reg),
+                    ),
+                  ),
+                  icon: const Icon(Icons.settings_input_antenna_outlined),
+                  label: const Text('地域変更・チャンネル再スキャン'),
+                ),
+              ),
           ],
         ),
         onRetry: () => ref.invalidate(deviceInfoProvider(reg)),

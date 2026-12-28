@@ -89,6 +89,11 @@ enum DiagCategory {
   /// Recording-failure list deletion on the unit (plan 229):
   /// single / all delete requests and their outcomes.
   recNgDelete,
+
+  /// Initial setup (plan 230): area set, terrestrial
+  /// channel scan start / progress / cancel / failure, and
+  /// the finishSetup completion write.
+  initialSetup,
 }
 
 /// A category-filtered diagnostics sink handle.

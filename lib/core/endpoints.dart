@@ -239,6 +239,43 @@ abstract final class WebApiEndpoints {
     authRequired: true,
   );
 
+  /// Initial setup (plan 230): the write family the unit's
+  /// own Web UI (nasneHOME) drives — set the viewing area,
+  /// scan terrestrial channels, then mark setup finished.
+  /// The parameter shapes are the Web UI's own:
+  /// `areaIdentifierCode` / `pref` are the official area
+  /// table's pair (plan 19) and `zipCode` rides along as
+  /// `0000000`; the scan is terrestrial only
+  /// (`broadcastingType=2`) because the Web UI never scans
+  /// BS/CS (the satellite bands ride on a fixed channel
+  /// list, and no satellite scan has been measured);
+  /// `finishSetup` carries the literal body `finishSetup=0`
+  /// and is sent only after the scan reaches 100%.
+  static const areaInfoSet = WebApiEndpoint(
+    '/config/areaInfoSet',
+    method: 'POST',
+    requiredParams: ['areaIdentifierCode', 'pref', 'zipCode'],
+    authRequired: true,
+  );
+  static const channelScanStart = WebApiEndpoint(
+    '/config/channelScanStart',
+    method: 'POST',
+    requiredParams: ['broadcastingType'],
+    authRequired: true,
+  );
+  static const channelScanCancel = WebApiEndpoint(
+    '/config/channelScanCancel',
+    method: 'POST',
+    requiredParams: ['broadcastingType'],
+    authRequired: true,
+  );
+  static const finishSetup = WebApiEndpoint(
+    '/config/finishSetup',
+    method: 'POST',
+    requiredParams: ['finishSetup'],
+    authRequired: true,
+  );
+
   static const List<WebApiEndpoint> all = [
     softwareVersionGet,
     updateCheck,
@@ -278,6 +315,10 @@ abstract final class WebApiEndpoints {
     boxNameSet,
     mobileBitrateInfoSet,
     recNgListDelete,
+    areaInfoSet,
+    channelScanStart,
+    channelScanCancel,
+    finishSetup,
   ];
 }
 
