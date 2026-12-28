@@ -1,21 +1,23 @@
 # dev ビルドのデスクトップ版 (Linux / Windows / macOS)
 
 dev prerelease (タグ `dev`) には、CI が自動ビルドするモバイル版
-(APK / IPA) に加えて、デスクトップ版も含める。
+(APK / IPA) と Windows 版に加えて、Linux / macOS 版も含める。
 
-デスクトップ版は CI では作らない。dev ビルドのたびに担当がこの手順で
+Windows 版は CI (`.github/workflows/dev-build.yml` の windows ジョブ、
+windows-2022 ランナー) が自動ビルドして資産を差し替える。
+Linux / macOS 版は CI では作らない。dev ビルドのたびに担当がこの手順で
 作り、資産を差し替える。資産名は固定で、差し替えで更新する
 (ダウンロード URL は変わらない)。
 
 | プラットフォーム | 資産名 | ビルド機 |
 |---|---|---|
 | Linux | `TorneMobileHomeBrew-dev-linux.tar.gz` | marnux |
-| Windows | `TorneMobileHomeBrew-dev-windows.zip` | marog |
+| Windows | `TorneMobileHomeBrew-dev-windows.zip` | CI (windows-2022) |
 | macOS | `TorneMobileHomeBrew-dev-macos.zip` | Mac (署名後に任意で掲載) |
 
 CI (`.github/workflows/dev-build.yml`) の prerelease 資産整理は、
-上記のデスクトップ資産を保持リストに入れてあり、モバイル版の更新で
-消えることはない。逆に、デスクトップ資産はこの手順で差し替えない限り
+Linux / macOS 資産を保持リストに入れてあり、モバイル版の更新で
+消えることはない。逆に、Linux / macOS 資産はこの手順で差し替えない限り
 古いまま残るので、dev ビルドのたびに作り直すこと。
 
 版数は pubspec.yaml のまま据え置く (版数を上げるのは実機確認が
@@ -36,22 +38,22 @@ gh release upload dev /tmp/TorneMobileHomeBrew-dev-linux.tar.gz \
 
 `~/ダウンロード/TMHB/` は正式リリース専用なので dev は置かない。
 
-## Windows (marog)
+## Windows (CI)
 
-```powershell
-cd $env:USERPROFILE\GitTmp\MyClaude\TorneMobileHomeBrew
-git pull
-flutter build windows --release
-# build\windows\x64\runner\Release\ の中身が成果物
-```
+ビルドと zip 掲載は CI が行う (windows-2022 ランナー、
+`flutter build windows --release`、中身を
+`TorneMobileHomeBrew-dev-windows` フォルダに入れて zip 化)。
+担当の手作業は不要。
 
-- zip: 中身を `TorneMobileHomeBrew-dev-windows` フォルダに入れて
-  zip 化し、`TorneMobileHomeBrew-dev-windows.zip` として
-  `gh release upload dev --clobber` で掲載する
-  (正式リリースの zip と同じトップフォルダ付きの構成)。
-- 実機確認用に、Desktop の `TorneMobileHomeBrew` フォルダの中身も
-  新しいビルドに差し替える。Desktop にはフォルダだけを置き、
-  zip は置かない。
+marog は実機確認用。CI 生成 zip の起動・再生・字幕のスモーク確認と、
+Desktop の `TorneMobileHomeBrew` フォルダの中身の差し替え
+(Desktop にはフォルダだけを置き、zip は置かない) は marog 側で行う。
+
+CI が使えない場合の予備経路として、marog 上で
+`flutter build windows --release` して
+`build\windows\x64\runner\Release\` の中身を
+`TorneMobileHomeBrew-dev-windows` フォルダに入れて zip 化し、
+`gh release upload dev --clobber` で掲載する従来手順も使える。
 
 ## macOS (Mac)
 

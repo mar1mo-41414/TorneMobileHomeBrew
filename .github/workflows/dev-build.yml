@@ -4,7 +4,8 @@ name: dev-build
 # main / dev への push と手動実行 (workflow_dispatch) で走り、成果物は Actions の
 # artifact に加えて、ローリングな prerelease (タグ dev) にも載せる。
 # 利用者は Actions 画面を開かずに Releases の「開発版 (dev)」から取得できる。
-# 資産名は TorneMobileHomeBrew-dev.apk / TorneMobileHomeBrew-dev.ipa で固定し、
+# 資産名は TorneMobileHomeBrew-dev.apk / TorneMobileHomeBrew-dev.ipa /
+# TorneMobileHomeBrew-dev-windows.zip で固定し、
 # リリースは作り直さず資産の差し替えで更新する (ダウンロード URL が変わらない)。
 
 on:
@@ -133,9 +134,48 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
 
+  windows:
+    name: Windows zip
+    # VS2022 の windows-2022 に固定する (windows-latest は VS2026 系へ
+    # 移行済みで、Flutter 3.50.0 / 既存プラグインとの組み合わせを
+    # 新たに検証する理由がないため)。
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Flutter 3.50.0
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.0"
+          cache: true
+
+      - name: Windows ビルド
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      # zip は中身を TorneMobileHomeBrew-dev-windows フォルダに入れた
+      # 構成 (正式リリースの zip と同じ)。区切りはスラッシュにするため
+      # Compress-Archive ではなく 7z を使う。
+      - name: zip のパッケージング
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse build/windows/x64/runner/Release TorneMobileHomeBrew-dev-windows
+          7z a -tzip dist/TorneMobileHomeBrew-dev-windows.zip TorneMobileHomeBrew-dev-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: artifact アップロード
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: dist/*.zip
+          if-no-files-found: error
+
   prerelease:
     name: ローリング prerelease (dev)
-    needs: [android, ios]
+    needs: [android, ios, windows]
     runs-on: ubuntu-latest
     steps:
       - name: 成果物のダウンロード
@@ -158,7 +198,8 @@ jobs:
             echo "- 元 commit: ${SHORT_SHA}"
             echo "- Android: APK (署名は、配布用キーストアが登録されていれば配布用鍵、なければデバッグ鍵)"
             echo "- iOS: 署名なし IPA (LiveContainer 等での利用を想定)"
-            echo "- デスクトップ: Linux / Windows / macOS は CI では作らず、担当が tool/dev_desktop_builds.md の手順でビルドして差し替える (macOS は署名の都合で Mac 上のビルド + 本人署名が正規経路)"
+            echo "- Windows: zip (CI の windows-2022 ランナーでビルド)"
+            echo "- デスクトップ: Linux / macOS は CI では作らず、担当が tool/dev_desktop_builds.md の手順でビルドして差し替える (macOS は署名の都合で Mac 上のビルド + 本人署名が正規経路)"
             echo ""
             echo "このリリース (タグ dev) はビルドのたびに最新の成果物へ差し替わります。"
           } > notes.md
@@ -180,11 +221,12 @@ jobs:
                     keep=1
                   fi
                 done
-                # デスクトップ版の dev 資産は CI では作らず、担当が
+                # Linux / macOS / TV 版の dev 資産は CI では作らず、担当が
                 # tool/dev_desktop_builds.md の手順で差し替える。
                 # ここの資産整理で消さないよう保持リストに入れる。
+                # Windows zip は CI 成果物として dist に入るので保持不要。
                 case "${name}" in
-                  TorneMobileHomeBrew-dev-tv.apk|TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-windows.zip|TorneMobileHomeBrew-dev-macos.zip)
+                  TorneMobileHomeBrew-dev-tv.apk|TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-macos.zip)
                     keep=1
                     ;;
                 esac
